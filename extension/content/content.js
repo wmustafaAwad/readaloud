@@ -163,17 +163,38 @@
       }
     });
 
+    let doneAnnounced = false;
     queue.onWordAdvance = (idx, alignment, now) => {
       highlighter?.setActive(idx);
       player?.setCurrentTime(queue.currentTime());
       const spoken = alignment.filter((w) => w.absEnd < now).length;
       player?.setWordCount(spoken);
-      const wordsLeft = Math.max(0, wrappedCount - alignment.length);
-      const observedWpm = computeObservedWpm(alignment, now);
-      const estLeftS = estimateRemainingSec(wordsLeft, observedWpm);
-      player?.setTotalEstimate(queue.totalScheduledDuration() + estLeftS);
+
+      if (queue.endOfStream) {
+        // Server is done generating — total is now exactly the scheduled
+        // audio's duration, no estimate.
+        player?.setTotalEstimate(queue.totalScheduledDuration());
+        if (queue.isFinished() && !doneAnnounced) {
+          doneAnnounced = true;
+          player?.setBuffering(false);
+          player?.setModelStatus("done");
+        }
+      } else {
+        const wordsLeft = Math.max(0, wrappedCount - alignment.length);
+        const observedWpm = computeObservedWpm(alignment, now);
+        const estLeftS = estimateRemainingSec(wordsLeft, observedWpm);
+        player?.setTotalEstimate(queue.totalScheduledDuration() + estLeftS);
+      }
     };
-    queue.onBuffering = (b) => player?.setBuffering(b);
+    queue.onBuffering = (b) => {
+      // Suppress the buffering indicator once the stream is closed — anything
+      // past the last scheduled audio is end-of-content, not a stall.
+      if (queue.endOfStream) {
+        player?.setBuffering(false);
+        return;
+      }
+      player?.setBuffering(b);
+    };
 
     await queue.start();
 
@@ -221,7 +242,12 @@
     } else if (event === "error") {
       player?.setError(data?.message || "Unknown server error");
     } else if (event === "done") {
-      player?.setModelStatus("done");
+      // Tell the queue no more audio is coming. The "done" status text is
+      // written later, by onWordAdvance, once the queued audio has fully
+      // played out (queue.isFinished()). Locking the total here so the
+      // displayed time stops drifting from this moment forward.
+      queue?.markEndOfStream();
+      if (queue) player?.setTotalEstimate(queue.totalScheduledDuration());
     }
   }
 

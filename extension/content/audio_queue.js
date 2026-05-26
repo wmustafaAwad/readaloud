@@ -18,6 +18,20 @@
       this.onBuffering = null;
       this._rafHandle = null;
       this._totalAudioDuration = 0;
+      this._segments = []; // [{ startAt, duration }] — for accurate elapsed-audio computation
+      this.endOfStream = false;
+    }
+
+    /** Mark that no more buffers will be enqueued. Switches isBuffering() off
+     * and makes isFinished() return true once the queued audio has played. */
+    markEndOfStream() {
+      this.endOfStream = true;
+    }
+
+    /** True iff endOfStream was signalled AND all scheduled audio has played. */
+    isFinished() {
+      if (!this.ctx) return false;
+      return this.endOfStream && this.ctx.currentTime >= this.scheduledUntil;
     }
 
     async start() {
@@ -57,6 +71,7 @@
       }
       this.scheduledUntil = startAt + dur;
       this._totalAudioDuration += dur;
+      this._segments.push({ startAt, duration: dur });
     }
 
     setVolume(v) {
@@ -89,19 +104,36 @@
       this.alignment = [];
       this.scheduledUntil = 0;
       this._totalAudioDuration = 0;
+      this._segments = [];
       this.globalIdxCounter = 0;
+      this.endOfStream = false;
     }
 
     currentTime() {
       if (!this.ctx) return 0;
-      // Clamp to the end of scheduled audio so the displayed time freezes
-      // while we're buffering (queue dried up, AudioContext still ticking).
-      const effective = Math.min(this.ctx.currentTime, this.scheduledUntil);
-      return Math.max(0, effective - this.startWallTime);
+      // "Audio actually played so far" — sums each segment's contribution,
+      // skipping pre-roll silence before the first segment and freezing during
+      // gaps between segments (so the timer doesn't tick during buffering).
+      const now = this.ctx.currentTime;
+      let elapsed = 0;
+      for (const seg of this._segments) {
+        if (now >= seg.startAt + seg.duration) {
+          elapsed += seg.duration;
+        } else if (now > seg.startAt) {
+          elapsed += now - seg.startAt;
+          break;
+        } else {
+          break; // not started yet
+        }
+      }
+      return elapsed;
     }
 
     isBuffering() {
       if (!this.ctx) return false;
+      // Once the stream is closed we can never be "waiting for more" — anything
+      // unscheduled past scheduledUntil is the end, not a stall.
+      if (this.endOfStream) return false;
       return this.ctx.currentTime >= this.scheduledUntil - 0.05;
     }
 
