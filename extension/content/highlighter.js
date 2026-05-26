@@ -60,12 +60,19 @@
         const slice = tn.data.slice(start, end);
         if (!slice.trim()) continue;
 
-        // Tokenize: preserve whitespace as separate tokens
+        // Tokenize: preserve whitespace as separate tokens.
+        // Pure-punctuation tokens (no letters/digits) are NOT wrapped — the
+        // server's word alignment skips punctuation, so wrapping them here
+        // would drift the highlighter's globalIdx ahead of the audio queue's
+        // globalIdx by one per punctuation token.
         const tokens = slice.split(/(\s+)/);
         const frag = document.createDocumentFragment();
         for (const tok of tokens) {
           if (!tok.length) continue;
           if (/^\s+$/.test(tok)) {
+            frag.appendChild(document.createTextNode(tok));
+          } else if (!/[\p{L}\p{N}]/u.test(tok)) {
+            // Punctuation-only chunk (e.g. "(", ".", ").") — emit as plain text.
             frag.appendChild(document.createTextNode(tok));
           } else {
             const span = document.createElement("span");
