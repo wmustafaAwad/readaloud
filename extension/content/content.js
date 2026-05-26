@@ -13,11 +13,36 @@
   let settingsCached = null;
   let wrappedCount = 0;
 
+  // Stash the last non-empty Range whenever the user finishes a selection.
+  // Right-clicking on the page can drop the live Selection by the time our
+  // "start" message arrives, so we use this stash as the source of truth.
+  let lastSelectionRange = null;
+  let lastSelectionText = "";
+  function stashSelection() {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const text = sel.toString();
+    if (!text.trim()) return;
+    lastSelectionRange = sel.getRangeAt(0).cloneRange();
+    lastSelectionText = text;
+  }
+  document.addEventListener("mouseup", stashSelection, true);
+  document.addEventListener("keyup", stashSelection, true);
+  // contextmenu fires BEFORE Chrome may clear the selection — capture again.
+  document.addEventListener("contextmenu", stashSelection, true);
+
   function captureSelectionRange(selectionText) {
+    // Prefer the stashed range we captured at mouseup/contextmenu time — it's
+    // the most reliable source. The live selection often gets cleared by the
+    // time the user clicks the menu item.
+    if (lastSelectionRange && lastSelectionText.trim() === selectionText.trim()) {
+      return lastSelectionRange.cloneRange();
+    }
     const sel = window.getSelection();
     if (sel && sel.rangeCount && sel.toString().trim() === selectionText.trim()) {
       return sel.getRangeAt(0).cloneRange();
     }
+    // Fall back to scanning the document for the literal text.
     return findRangeForText(document.body, selectionText.trim());
   }
 
@@ -59,16 +84,9 @@
   async function start({ text, settings }) {
     cleanup();
     settingsCached = settings;
-    highlighter = new NS.Highlighter();
-    highlighter.setStyles(settings.full_highlight, settings.word_highlight);
 
-    const range = captureSelectionRange(text);
-    if (!range) {
-      console.warn("readaloud: could not locate selection range");
-      return;
-    }
-    wrappedCount = highlighter.wrapRange(range);
-
+    // Mount the player FIRST so the user always sees feedback, even if the
+    // selection range can't be located or the server is unreachable.
     queue = new NS.AudioQueue();
     player = new NS.Player({
       placement: settings.player_location,
@@ -79,6 +97,16 @@
     });
     player.mount();
     player.setModelStatus("loading");
+
+    highlighter = new NS.Highlighter();
+    highlighter.setStyles(settings.full_highlight, settings.word_highlight);
+
+    const range = captureSelectionRange(text);
+    if (!range) {
+      player.setError("Lost track of the selection. Re-select the text and try again.");
+      return;
+    }
+    wrappedCount = highlighter.wrapRange(range);
 
     // Wire the player's Play button to also resume the AudioContext if it's
     // suspended by Chrome's autoplay policy. The right-click menu gesture

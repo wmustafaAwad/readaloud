@@ -72,4 +72,37 @@ document.getElementById("server_url").addEventListener("change", (e) =>
   refreshVoices(e.target.value)
 );
 
+// "Custom read aloud" stashes the selected text + tab id; if present, offer
+// a "Read this now" button at the top of the options form.
+async function wirePendingBanner() {
+  const stash = await chrome.storage.session.get(["readaloud_pending"]);
+  const pending = stash.readaloud_pending;
+  if (!pending) return;
+  if (Date.now() - pending.ts > 5 * 60 * 1000) {
+    await chrome.storage.session.remove("readaloud_pending");
+    return;
+  }
+  document.getElementById("pending-box").hidden = false;
+  document.getElementById("pending-preview").textContent =
+    pending.text.length > 200 ? pending.text.slice(0, 200) + "…" : pending.text;
+  document.getElementById("pending-read").addEventListener("click", async () => {
+    const settings = await loadSettings();
+    try {
+      await chrome.tabs.sendMessage(pending.tabId, {
+        cmd: "start",
+        text: pending.text,
+        settings,
+        custom: true,
+      });
+      await chrome.storage.session.remove("readaloud_pending");
+      window.close();
+    } catch (e) {
+      alert(
+        "Couldn't reach that tab. It may have been closed or navigated. Re-select the text on the page and right-click → ReadAloud → Read aloud."
+      );
+    }
+  });
+}
+
 loadIntoForm();
+wirePendingBanner();

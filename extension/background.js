@@ -28,19 +28,48 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (!tab?.id || !info.selectionText) return;
-  const settings = await loadSettings();
-  const custom = info.menuItemId === MENU_CUSTOM;
-  try {
-    await chrome.tabs.sendMessage(tab.id, {
-      cmd: "start",
-      text: info.selectionText,
-      settings,
-      custom,
+
+  if (info.menuItemId === MENU_CUSTOM) {
+    // Stash the pending text so the options page can offer "Read with these settings now"
+    await chrome.storage.session.set({
+      readaloud_pending: { text: info.selectionText, tabId: tab.id, ts: Date.now() },
     });
-  } catch (e) {
-    console.warn("readaloud: failed to message content script", e);
+    await chrome.runtime.openOptionsPage();
+    return;
   }
+
+  const settings = await loadSettings();
+  await sendStartToTab(tab.id, info.selectionText, settings);
 });
+
+/** Send the start message, auto-injecting content scripts if the tab doesn't have them yet. */
+async function sendStartToTab(tabId, text, settings) {
+  const payload = { cmd: "start", text, settings, custom: false };
+  try {
+    await chrome.tabs.sendMessage(tabId, payload);
+    return;
+  } catch (e) {
+    // Tab predates the extension load / reload — inject now and retry once.
+    console.info("readaloud: injecting content scripts on demand");
+  }
+  try {
+    await chrome.scripting.insertCSS({ target: { tabId }, files: ["content/styles.css"] });
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: [
+        "content/highlighter.js",
+        "content/audio_queue.js",
+        "content/player.js",
+        "content/content.js",
+      ],
+    });
+    // Give the listener a tick to register before we send the message.
+    await new Promise((r) => setTimeout(r, 50));
+    await chrome.tabs.sendMessage(tabId, payload);
+  } catch (err) {
+    console.warn("readaloud: could not inject into tab", err);
+  }
+}
 
 // Test hook (Playwright): trigger read-aloud without the OS context menu.
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
