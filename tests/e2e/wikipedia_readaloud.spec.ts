@@ -1,0 +1,140 @@
+import { test, expect, chromium } from "@playwright/test";
+import path from "node:path";
+import { spawn, ChildProcessByStdio } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import type { Readable } from "node:stream";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const EXT = path.resolve(__dirname, "../../extension");
+const REPO = path.resolve(__dirname, "../..");
+const SERVER_URL = "http://127.0.0.1:8788";
+
+let server: ChildProcessByStdio<null, Readable, Readable> | null = null;
+
+async function waitForServer(maxMs = 30_000) {
+  const start = Date.now();
+  while (Date.now() - start < maxMs) {
+    try {
+      const r = await fetch(`${SERVER_URL}/voices`);
+      if (r.ok) return;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error("server did not start within " + maxMs + "ms");
+}
+
+test.beforeAll(async () => {
+  // Probe in case the server is already running.
+  try {
+    const r = await fetch(`${SERVER_URL}/voices`);
+    if (r.ok) return;
+  } catch {}
+
+  server = spawn(
+    path.join(REPO, ".venv/bin/python"),
+    [
+      "-m",
+      "uvicorn",
+      "server.app:app",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "8788",
+      "--log-level",
+      "warning",
+    ],
+    {
+      cwd: REPO,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, PYTORCH_ENABLE_MPS_FALLBACK: "1" },
+    }
+  );
+  server.stderr.on("data", (chunk) => process.stderr.write(`[server] ${chunk}`));
+  server.stdout.on("data", (chunk) => process.stdout.write(`[server] ${chunk}`));
+  await waitForServer();
+});
+
+test.afterAll(() => {
+  if (server) server.kill("SIGTERM");
+});
+
+test("ReadAloud on Wikipedia: player appears and word highlights", async () => {
+  const profile = path.join(REPO, "/tmp/readaloud-pw-profile-" + Date.now());
+
+  const ctx = await chromium.launchPersistentContext(profile, {
+    headless: false,
+    args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`],
+  });
+
+  // Wait for the service worker to register.
+  let sw = ctx.serviceWorkers()[0];
+  if (!sw) sw = await ctx.waitForEvent("serviceworker", { timeout: 15_000 });
+  expect(sw).toBeTruthy();
+
+  const page = await ctx.newPage();
+  await page.goto("https://en.wikipedia.org/wiki/Computer", {
+    waitUntil: "domcontentloaded",
+    timeout: 30_000,
+  });
+  await page.waitForSelector("#mw-content-text p", { timeout: 15_000 });
+
+  // Select the first paragraph and capture its text (first 25 words to keep the test fast).
+  const text: string = await page.evaluate(() => {
+    const ps = Array.from(
+      document.querySelectorAll("#mw-content-text p")
+    ).filter((p) => (p as HTMLElement).innerText.trim().length > 50);
+    const target = ps[0] as HTMLElement;
+    if (!target) return "";
+    const words = target.innerText.split(/\s+/).slice(0, 25).join(" ");
+    // Build a selection over just those first 25 words
+    const range = document.createRange();
+    const tn = target.firstChild;
+    if (tn && tn.nodeType === Node.TEXT_NODE) {
+      const data = (tn as Text).data;
+      const cutoff = Math.min(data.length, words.length);
+      range.setStart(tn, 0);
+      range.setEnd(tn, cutoff);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    }
+    return words;
+  });
+  expect(text.length).toBeGreaterThan(20);
+
+  // Trigger read-aloud via the background's test hook.
+  await page.evaluate((t) => {
+    chrome.runtime.sendMessage({ cmd: "readaloud_test_trigger", text: t });
+  }, text);
+
+  // Player host must appear in the DOM.
+  await page.waitForFunction(
+    () => !!document.getElementById("ra-player-host"),
+    null,
+    { timeout: 20_000 }
+  );
+
+  // At least one .ra-word--active should appear once the model warms up + first audio plays.
+  await page.waitForFunction(
+    () => document.querySelectorAll(".ra-word--active").length > 0,
+    null,
+    { timeout: 90_000 }
+  );
+
+  // Word counter should have advanced.
+  await page.waitForFunction(
+    () => {
+      const host = document.getElementById("ra-player-host");
+      const root = host?.shadowRoot;
+      const txt = root?.getElementById("words")?.textContent || "";
+      const match = txt.match(/(\d+)/);
+      return match && parseInt(match[1], 10) >= 1;
+    },
+    null,
+    { timeout: 30_000 }
+  );
+
+  await ctx.close();
+});
