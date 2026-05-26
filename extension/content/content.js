@@ -12,6 +12,7 @@
   let streamPort = null;
   let settingsCached = null;
   let wrappedCount = 0;
+  let lastStartArgs = null; // for restart
 
   // Stash the last non-empty Range whenever the user finishes a selection.
   // Right-clicking on the page can drop the live Selection by the time our
@@ -120,6 +121,7 @@
   async function start({ text, settings }) {
     cleanup();
     settingsCached = settings;
+    lastStartArgs = { text, settings };
     // Final-attempt stash in case content.js was injected after the user's
     // mouseup/contextmenu and so missed those events.
     stashSelection();
@@ -133,6 +135,12 @@
       onStop: () => cleanup(),
       onSpeed: (r) => queue?.setSpeed(r),
       onVolume: (v) => queue?.setVolume(v),
+      onPrev:    () => queue?.prevSentence(),
+      onNext:    () => queue?.nextSentence(),
+      onRestart: () => {
+        const args = lastStartArgs;
+        if (args) start(args).catch((e) => console.error("readaloud restart failed", e));
+      },
     });
     player.mount();
     player.setModelStatus("loading");

@@ -38,7 +38,10 @@ input[type="range"] { accent-color: #4dd0e1; }
 .muted { color: #aaa; }
 </style>
 <div class="bar top" id="bar">
+  <button id="prev" title="Previous sentence">⏮</button>
   <button id="play" title="Play / Pause">⏸</button>
+  <button id="next" title="Next sentence">⏭</button>
+  <button id="restart" title="Restart from beginning">⟲</button>
   <button id="stop" title="Stop">⏹</button>
   <select id="speed" title="Speed">
     <option value="1">1×</option>
@@ -92,6 +95,9 @@ input[type="range"] { accent-color: #4dd0e1; }
       this.root.getElementById("vol").addEventListener("input", (e) =>
         this.opts.onVolume?.(parseFloat(e.target.value))
       );
+      this.root.getElementById("prev").addEventListener("click", () => this.opts.onPrev?.());
+      this.root.getElementById("next").addEventListener("click", () => this.opts.onNext?.());
+      this.root.getElementById("restart").addEventListener("click", () => this.opts.onRestart?.());
     }
 
     unmount() {
