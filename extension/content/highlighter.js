@@ -5,13 +5,27 @@
   const NS = (window.__ReadAloud ||= {});
   if (NS.Highlighter) return;
 
+  // Two highlighting strategies share the same wordList shape:
+  //   - "span"          : wrap each word in <span class="ra-word">. Free,
+  //                       fast, supports full-page styling, mutates the DOM.
+  //   - "css-highlight" : keep an unmutated Range per word and register it
+  //                       in the browser's CSS Custom Highlight registry.
+  //                       Used on contentEditable / textarea surfaces where
+  //                       any DOM mutation corrupts the editor's model.
+  const HL_ACTIVE = "ra-active-word";
+  const HL_FULL = "ra-full-text";
+
   class Highlighter {
     constructor() {
-      this.wrappers = [];  // span elements created, for cleanup
-      this.wordList = [];  // [{el, idx, text}]
+      this.mode = null;          // "span" | "css-highlight" | null
+      this.wrappers = [];        // span elements (span mode only)
+      this.wordList = [];        // [{ el?, range?, idx, text }]
       this.fullHighlightStyle = null;
       this.wordHighlightStyle = null;
       this._reconcileCursor = 0;
+      this._cssActiveHL = null;  // browser Highlight for the active word
+      this._cssFullHL = null;    // browser Highlight for the full selection
+      this._cssStyleEl = null;   // injected <style> for ::highlight() rules
     }
 
     setStyles(full, word) {
@@ -36,8 +50,102 @@
       }
     }
 
-    /** Wrap each word inside `range` in <span class="ra-word">. Returns word count. */
+    /** Wrap each word inside `range`. On editable surfaces, uses the CSS
+     *  Custom Highlight API so the document content is never mutated; on
+     *  ordinary pages, wraps each word in <span class="ra-word">. Returns
+     *  the wrapped word count (matching the audio queue's globalIdx space). */
     wrapRange(range) {
+      if (rangeTouchesEditable(range)) {
+        return this._wrapAsCssHighlights(range);
+      }
+      return this._wrapAsSpans(range);
+    }
+
+    _wrapAsCssHighlights(range) {
+      this.mode = "css-highlight";
+      if (typeof Highlight !== "function" || !(CSS && CSS.highlights)) {
+        // Older browsers — fail soft: audio still plays, no highlight.
+        return 0;
+      }
+      this._installCssHighlightStyles();
+
+      const walker = document.createTreeWalker(
+        range.commonAncestorContainer,
+        NodeFilter.SHOW_TEXT,
+        {
+          acceptNode: (n) =>
+            range.intersectsNode(n)
+              ? NodeFilter.FILTER_ACCEPT
+              : NodeFilter.FILTER_REJECT,
+        }
+      );
+      const textNodes = [];
+      let node;
+      while ((node = walker.nextNode())) textNodes.push(node);
+
+      let globalIdx = 0;
+      for (const tn of textNodes) {
+        const start = tn === range.startContainer ? range.startOffset : 0;
+        const end = tn === range.endContainer ? range.endOffset : tn.data.length;
+        if (end <= start) continue;
+        // Walk char-by-char so we know exact offsets into the text node.
+        let i = start;
+        while (i < end) {
+          // Skip whitespace
+          while (i < end && /\s/.test(tn.data[i])) i++;
+          if (i >= end) break;
+          const tokStart = i;
+          while (i < end && !/\s/.test(tn.data[i])) i++;
+          const tok = tn.data.slice(tokStart, i);
+          if (!/[\p{L}\p{N}]/u.test(tok)) continue; // punctuation-only
+          const wordRange = document.createRange();
+          wordRange.setStart(tn, tokStart);
+          wordRange.setEnd(tn, i);
+          this.wordList.push({
+            range: wordRange,
+            idx: globalIdx,
+            text: tok.replace(/[^\w']/g, ""),
+          });
+          globalIdx += 1;
+          if (this.fullHighlightStyle?.enabled) {
+            this._cssFullHL.add(wordRange);
+          }
+        }
+      }
+      return this.wordList.length;
+    }
+
+    _installCssHighlightStyles() {
+      if (!this._cssActiveHL) {
+        this._cssActiveHL = new Highlight();
+        CSS.highlights.set(HL_ACTIVE, this._cssActiveHL);
+      }
+      if (!this._cssFullHL) {
+        this._cssFullHL = new Highlight();
+        CSS.highlights.set(HL_FULL, this._cssFullHL);
+      }
+      if (!this._cssStyleEl) {
+        const word = this.wordHighlightStyle;
+        const full = this.fullHighlightStyle;
+        const wordBg = word?.enabled
+          ? hexWithAlpha(word.color, word.opacity)
+          : "rgba(255, 241, 118, 0.8)";
+        const fullBg = full?.enabled
+          ? hexWithAlpha(full.color, full.opacity)
+          : "transparent";
+        this._cssStyleEl = document.createElement("style");
+        this._cssStyleEl.dataset.readaloud = "1";
+        // CSS Custom Highlight API only supports background-color, color,
+        // text-decoration, text-shadow — no border-radius, no padding.
+        this._cssStyleEl.textContent =
+          "::highlight(" + HL_ACTIVE + ") { background-color: " + wordBg + "; }\n" +
+          "::highlight(" + HL_FULL +   ") { background-color: " + fullBg + "; }";
+        document.head.appendChild(this._cssStyleEl);
+      }
+    }
+
+    _wrapAsSpans(range) {
+      this.mode = "span";
       const walker = document.createTreeWalker(
         range.commonAncestorContainer,
         NodeFilter.SHOW_TEXT,
@@ -154,6 +262,11 @@
                 w.el
               );
             }
+            // css-highlight mode: drop the range from the full-text highlight
+            // registry if it was in it.
+            if (w.range && this._cssFullHL) {
+              try { this._cssFullHL.delete(w.range); } catch (_) {}
+            }
           }
           const removed = found - this._reconcileCursor;
           this.wordList.splice(this._reconcileCursor, removed);
@@ -184,22 +297,73 @@
 
     /** Highlight word at given global index. Pass -1 to clear. */
     setActive(globalIdx) {
+      if (this.mode === "css-highlight") {
+        if (!this._cssActiveHL) return;
+        this._cssActiveHL.clear();
+        for (const w of this.wordList) {
+          if (w.idx === globalIdx && w.range) {
+            this._cssActiveHL.add(w.range);
+            return;
+          }
+        }
+        return;
+      }
       for (const w of this.wordList) {
+        if (!w.el) continue;
         if (w.idx === globalIdx) w.el.classList.add("ra-word--active");
         else w.el.classList.remove("ra-word--active");
       }
     }
 
     cleanup() {
+      // Span mode: unwrap.
       for (const span of this.wrappers) {
         if (!span.parentNode) continue;
         const t = document.createTextNode(span.textContent || "");
         span.parentNode.replaceChild(t, span);
       }
       this.wrappers = [];
+      // CSS-highlight mode: clear the registry and remove our <style>.
+      if (this._cssActiveHL) {
+        try { this._cssActiveHL.clear(); } catch (_) {}
+        try { CSS.highlights.delete(HL_ACTIVE); } catch (_) {}
+        this._cssActiveHL = null;
+      }
+      if (this._cssFullHL) {
+        try { this._cssFullHL.clear(); } catch (_) {}
+        try { CSS.highlights.delete(HL_FULL); } catch (_) {}
+        this._cssFullHL = null;
+      }
+      if (this._cssStyleEl?.parentNode) {
+        this._cssStyleEl.parentNode.removeChild(this._cssStyleEl);
+      }
+      this._cssStyleEl = null;
       this.wordList = [];
       this._reconcileCursor = 0;
+      this.mode = null;
     }
+  }
+
+  function rangeTouchesEditable(range) {
+    return (
+      nodeIsInsideEditable(range.startContainer) ||
+      nodeIsInsideEditable(range.endContainer)
+    );
+  }
+
+  function nodeIsInsideEditable(node) {
+    let n = node?.nodeType === Node.TEXT_NODE ? node.parentNode : node;
+    while (n && n.nodeType === Node.ELEMENT_NODE) {
+      if (n.isContentEditable) return true;
+      const tag = n.tagName;
+      if (tag === "TEXTAREA") return true;
+      if (tag === "INPUT") {
+        const type = (n.getAttribute("type") || "text").toLowerCase();
+        if (["text", "search", "url", "email", "tel", "password"].includes(type)) return true;
+      }
+      n = n.parentNode;
+    }
+    return false;
   }
 
   function hexWithAlpha(hex, opacity) {
