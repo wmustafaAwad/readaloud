@@ -32,41 +32,77 @@
   document.addEventListener("contextmenu", stashSelection, true);
 
   function captureSelectionRange(selectionText) {
-    // Prefer the stashed range we captured at mouseup/contextmenu time — it's
-    // the most reliable source. The live selection often gets cleared by the
-    // time the user clicks the menu item.
-    if (lastSelectionRange && lastSelectionText.trim() === selectionText.trim()) {
-      return lastSelectionRange.cloneRange();
+    const want = normWS(selectionText);
+    console.log("[readaloud] captureSelectionRange — want:", want.slice(0, 80));
+
+    // 1) Try the stash (set on mouseup / keyup / contextmenu). Require an exact
+    // normalized match — a partial overlap means we'd wrap the wrong span.
+    if (lastSelectionRange) {
+      const stashed = normWS(lastSelectionText);
+      console.log("[readaloud]   stash candidate:", stashed.slice(0, 80));
+      if (stashed === want) return lastSelectionRange.cloneRange();
+    } else {
+      console.log("[readaloud]   no stashed range");
     }
+
+    // 2) Try the live selection.
     const sel = window.getSelection();
-    if (sel && sel.rangeCount && sel.toString().trim() === selectionText.trim()) {
-      return sel.getRangeAt(0).cloneRange();
+    if (sel && sel.rangeCount) {
+      const live = normWS(sel.toString());
+      console.log("[readaloud]   live selection:", live.slice(0, 80));
+      if (live === want) return sel.getRangeAt(0).cloneRange();
+    } else {
+      console.log("[readaloud]   no live selection");
     }
-    // Fall back to scanning the document for the literal text.
-    return findRangeForText(document.body, selectionText.trim());
+
+    // 3) Scan the document for a whitespace-normalized match.
+    const found = findRangeForNormalizedText(document.body, want);
+    if (found) {
+      console.log("[readaloud]   recovered via document scan");
+      return found;
+    }
+    console.log("[readaloud]   all strategies failed");
+    return null;
   }
 
-  function findRangeForText(root, text) {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+  function normWS(s) {
+    return (s || "").replace(/\s+/g, " ").trim();
+  }
+
+  function findRangeForNormalizedText(root, wantNormalized) {
+    // Build a side-by-side map: for each character of the normalized concat,
+    // remember (textNode, offset-in-that-node). Then we can locate the
+    // wantNormalized substring inside the normalized concat and translate the
+    // start/end positions back into real DOM offsets.
+    const map = []; // [{ node, off }, ...] — one entry per char of normalized concat
     let combined = "";
-    const nodes = [];
+    let lastWasSpace = true; // collapse leading whitespace
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
     let n;
     while ((n = walker.nextNode())) {
-      nodes.push({ node: n, offset: combined.length });
-      combined += n.data;
+      const data = n.data;
+      for (let i = 0; i < data.length; i++) {
+        const c = data[i];
+        if (/\s/.test(c)) {
+          if (lastWasSpace) continue;
+          combined += " ";
+          map.push({ node: n, off: i });
+          lastWasSpace = true;
+        } else {
+          combined += c;
+          map.push({ node: n, off: i });
+          lastWasSpace = false;
+        }
+      }
     }
-    const idx = combined.indexOf(text);
+    const idx = combined.indexOf(wantNormalized);
     if (idx === -1) return null;
+    const startEntry = map[idx];
+    const endEntry = map[idx + wantNormalized.length - 1];
+    if (!startEntry || !endEntry) return null;
     const range = document.createRange();
-    const startInfo = nodes.find(
-      (x) => x.offset + x.node.data.length > idx
-    );
-    const endInfo = nodes.find(
-      (x) => x.offset + x.node.data.length >= idx + text.length
-    );
-    if (!startInfo || !endInfo) return null;
-    range.setStart(startInfo.node, idx - startInfo.offset);
-    range.setEnd(endInfo.node, idx + text.length - endInfo.offset);
+    range.setStart(startEntry.node, startEntry.off);
+    range.setEnd(endEntry.node, endEntry.off + 1);
     return range;
   }
 
@@ -84,6 +120,9 @@
   async function start({ text, settings }) {
     cleanup();
     settingsCached = settings;
+    // Final-attempt stash in case content.js was injected after the user's
+    // mouseup/contextmenu and so missed those events.
+    stashSelection();
 
     // Mount the player FIRST so the user always sees feedback, even if the
     // selection range can't be located or the server is unreachable.
