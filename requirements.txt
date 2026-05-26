@@ -1,0 +1,13 @@
+# Torch + audio (MPS-capable wheels)
+torch>=2.4
+torchaudio>=2.4
+
+# Kokoro TTS (with native alignment)
+kokoro>=0.9.4
+soundfile
+numpy
+
+# VibeVoice via Transformers
+transformers>=4.46
+accelerate
+huggingface_hub

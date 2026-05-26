@@ -1,0 +1,6 @@
+.venv/
+out/*.wav
+out/*.srt
+__pycache__/
+*.pyc
+.DS_Store
