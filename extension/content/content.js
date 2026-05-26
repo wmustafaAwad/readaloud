@@ -223,17 +223,62 @@
       num_initial_sentences: settings.num_initial_sentences,
     });
 
-    streamPort = chrome.runtime.connect({ name: "readaloud-stream" });
-    streamPort.onMessage.addListener((msg) => {
-      if (msg?.kind === "sse") {
-        handleEvent({ event: msg.event, data: msg.data });
-      } else if (msg?.kind === "error") {
-        player?.setError(msg.message);
-      } else if (msg?.kind === "end") {
-        // Background finished forwarding; nothing more to do.
+    openStream(url, body);
+  }
+
+  // Robust SSE-port open with ack-based retry. MV3 terminates the background
+  // service worker after ~30 s idle; a connect + first postMessage to a
+  // dormant SW can race its startup and the start message gets dropped — the
+  // symptom is a player stuck on "loading model" until the page is refreshed.
+  // We retry the connection if neither an ack nor any event arrives quickly.
+  const MAX_STREAM_ATTEMPTS = 4;
+  let _streamAttempt = 0;
+  let _ackTimer = null;
+
+  function openStream(url, body) {
+    _streamAttempt += 1;
+    try { streamPort?.disconnect(); } catch (_) {}
+
+    let acked = false;
+    let gotEvent = false;
+    const port = chrome.runtime.connect({ name: "readaloud-stream" });
+    streamPort = port;
+
+    const retry = () => {
+      if (streamPort !== port) return;            // superseded by a newer open
+      if (acked || gotEvent) return;              // connection is healthy
+      if (_streamAttempt >= MAX_STREAM_ATTEMPTS) {
+        player?.setError("Could not reach the background service. Try again.");
+        return;
       }
+      try { port.disconnect(); } catch (_) {}
+      openStream(url, body);
+    };
+
+    port.onMessage.addListener((msg) => {
+      if (msg?.kind === "ack") {
+        acked = true;
+        clearTimeout(_ackTimer);
+        return;
+      }
+      gotEvent = true;
+      clearTimeout(_ackTimer);
+      if (msg?.kind === "sse") handleEvent({ event: msg.event, data: msg.data });
+      else if (msg?.kind === "error") player?.setError(msg.message);
+      else if (msg?.kind === "end") { /* background finished forwarding */ }
     });
-    streamPort.postMessage({ cmd: "start", url, body });
+
+    port.onDisconnect.addListener(() => {
+      // SW died before we heard anything — reconnect.
+      if (!acked && !gotEvent) retry();
+    });
+
+    port.postMessage({ cmd: "start", url, body });
+
+    // No ack and no events within the window → the start message was likely
+    // dropped against a waking SW. Reconnect.
+    clearTimeout(_ackTimer);
+    _ackTimer = setTimeout(retry, 2500);
   }
 
   let firstSentenceSeen = false;
@@ -304,6 +349,7 @@
   }
 
   function cleanup() {
+    clearTimeout(_ackTimer);
     try { streamPort?.disconnect(); } catch (_) {}
     queue?.stop();
     player?.unmount();
@@ -314,6 +360,7 @@
     highlighter = null;
     wrappedCount = 0;
     firstSentenceSeen = false;
+    _streamAttempt = 0;
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {

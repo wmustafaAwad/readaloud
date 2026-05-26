@@ -110,6 +110,11 @@ chrome.runtime.onConnect.addListener((port) => {
 
   port.onMessage.addListener(async (msg) => {
     if (msg?.cmd !== "start") return;
+    // Immediately acknowledge so the content script knows the service worker
+    // is awake and processing — distinct from the (possibly slow) model load.
+    // If the content script doesn't see this ack quickly it reconnects,
+    // self-healing the dormant-SW / dropped-first-message race.
+    safePost({ kind: "ack" });
     const { url, body } = msg;
     try {
       const resp = await fetch(url, {
