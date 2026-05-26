@@ -76,11 +76,10 @@ def _ensure_loaded(device: str):
 
 
 def _load_voice_prompt(path: Path, device: str):
-    from transformers.cache_utils import DynamicCache
-    from transformers.modeling_outputs import BaseModelOutputWithPast
-
-    with torch.serialization.safe_globals([BaseModelOutputWithPast, DynamicCache]):
-        return torch.load(path, map_location=device, weights_only=True)
+    # The voice prompt is shipped in Microsoft's official VibeVoice GitHub repo and
+    # contains transformers ModelOutput objects that torch's weights_only loader
+    # rejects under torch 2.6+. We trust this file (vendored from upstream).
+    return torch.load(path, map_location=device, weights_only=False)
 
 
 def synthesize(
