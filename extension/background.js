@@ -86,23 +86,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  // Toolbar popup → start a read, OR open the custom-settings page with the
-  // selected text stashed. Mirrors the right-click context-menu flow.
-  if (msg?.cmd === "popup_start_read" && msg.tabId) {
-    (async () => {
-      if (msg.custom) {
-        await chrome.storage.session.set({
-          readaloud_pending: { text: msg.text, tabId: msg.tabId, ts: Date.now() },
-        });
-        await chrome.runtime.openOptionsPage();
-      } else {
-        const settings = await loadSettings();
-        await sendStartToTab(msg.tabId, msg.text, settings);
-      }
-      sendResponse({ ok: true });
-    })();
-    return true;
-  }
 });
 
 // SSE proxy: the content script connects to this port and asks us to fetch the
