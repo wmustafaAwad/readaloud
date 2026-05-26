@@ -11,6 +11,7 @@
       this.wordList = [];  // [{el, idx, text}]
       this.fullHighlightStyle = null;
       this.wordHighlightStyle = null;
+      this._reconcileCursor = 0;
     }
 
     setStyles(full, word) {
@@ -107,6 +108,80 @@
       return this.wordList.length;
     }
 
+    /** Reconcile wordList against the words the server actually produced.
+     *  Walks the incoming server-word list with a small lookahead, and for any
+     *  DOM span sitting between the cursor and the matched span, unwraps it
+     *  and removes it from wordList. After reconciliation, wordList[i].idx
+     *  matches the audio queue's globalIdx by construction.
+     *
+     *  This is a defensive layer: if some text-tokenization edge case ever
+     *  produces extra DOM spans that don't correspond to any server word, the
+     *  active-word highlight would race ahead of the audio. This method
+     *  guarantees the index spaces stay aligned regardless. */
+    reconcileWithServerWords(serverWords) {
+      const LOOKAHEAD = 5;
+      const norm = (s) => (s || "").toLowerCase().replace(/[^a-z0-9']/g, "");
+      let dropped = 0;
+
+      for (const sw of serverWords) {
+        const key = norm(sw.text);
+        if (!key) continue;
+        const end = Math.min(
+          this._reconcileCursor + LOOKAHEAD + 1,
+          this.wordList.length
+        );
+        let found = -1;
+        for (let i = this._reconcileCursor; i < end; i++) {
+          if (norm(this.wordList[i].text) === key) { found = i; break; }
+        }
+        if (found === -1) {
+          // No matching DOM span — the server got a word we don't have on the
+          // page (rare; usually a normalization quirk). Skip it for now.
+          console.warn(
+            "[readaloud] reconcile: server word",
+            JSON.stringify(sw.text),
+            "not found in DOM near cursor",
+            this._reconcileCursor
+          );
+          continue;
+        }
+        if (found > this._reconcileCursor) {
+          for (let i = this._reconcileCursor; i < found; i++) {
+            const w = this.wordList[i];
+            if (w.el && w.el.parentNode) {
+              w.el.parentNode.replaceChild(
+                document.createTextNode(w.el.textContent || ""),
+                w.el
+              );
+            }
+          }
+          const removed = found - this._reconcileCursor;
+          this.wordList.splice(this._reconcileCursor, removed);
+          this.wrappers = this.wrappers.filter((el) => el.parentNode);
+          dropped += removed;
+        }
+        this._reconcileCursor++;
+      }
+
+      // Renumber so wordList[i].idx === i, matching the audio queue's
+      // monotonically-increasing globalIdx counter.
+      for (let i = 0; i < this.wordList.length; i++) {
+        this.wordList[i].idx = i;
+        if (this.wordList[i].el) {
+          this.wordList[i].el.dataset.w = String(i);
+        }
+      }
+
+      if (dropped > 0) {
+        console.log(
+          "[readaloud] reconcile: dropped",
+          dropped,
+          "DOM span(s) not matched to server words"
+        );
+      }
+      return { dropped, matched: this._reconcileCursor };
+    }
+
     /** Highlight word at given global index. Pass -1 to clear. */
     setActive(globalIdx) {
       for (const w of this.wordList) {
@@ -123,6 +198,7 @@
       }
       this.wrappers = [];
       this.wordList = [];
+      this._reconcileCursor = 0;
     }
   }
 

@@ -238,6 +238,9 @@
     } else if (event === "sentence") {
       const audio = decodeBase64Float32(data.audio_b64);
       console.log("[readaloud]   decoded audio samples=", audio.length, "words=", data.words?.length);
+      // Reconcile FIRST so the wordList indices match the audio queue's
+      // globalIdx counter for the words about to be enqueued.
+      highlighter?.reconcileWithServerWords(data.words || []);
       queue?.enqueueSentence(audio, data.sample_rate, data.words, data.idx);
     } else if (event === "error") {
       player?.setError(data?.message || "Unknown server error");
