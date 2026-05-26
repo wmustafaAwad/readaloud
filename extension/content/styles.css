@@ -1,0 +1,2 @@
+.ra-word--full   { background: var(--ra-full-bg, transparent); }
+.ra-word--active { background: var(--ra-word-bg,  #fff176cc); border-radius: 3px; }

@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>ReadAloud — Settings</title>
+  <style>
+    body { font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+           max-width: 580px; margin: 24px auto; padding: 0 16px; color: #222; }
+    h1 { margin-bottom: 8px; }
+    fieldset { border: 1px solid #ddd; border-radius: 6px; padding: 12px 16px; margin-bottom: 14px; }
+    legend { font-weight: 600; padding: 0 6px; }
+    label { display: block; margin: 8px 0; }
+    .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+    input[type="text"], input[type="number"], select { padding: 4px 6px; min-width: 160px; }
+    button { padding: 8px 14px; border-radius: 6px; border: none; cursor: pointer; font: inherit; }
+    .save  { background: #2e7d32; color: white; }
+    .reset { background: #c62828; color: white; margin-left: 8px; }
+    .saved { color: #2e7d32; margin-left: 12px; }
+    .hint  { font-size: 12px; color: #777; }
+  </style>
+</head>
+<body>
+  <h1>ReadAloud Settings</h1>
+  <p class="hint">Changes apply on the next read-aloud request. The local server must be running.</p>
+
+  <fieldset>
+    <legend>Word highlight</legend>
+    <label><input type="checkbox" id="word_enabled" /> Enabled</label>
+    <div class="row">
+      <label>Color <input type="color" id="word_color" /></label>
+      <label>Opacity <input type="range" id="word_opacity" min="0" max="1" step="0.05" /></label>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Full-text highlight (debugging)</legend>
+    <label><input type="checkbox" id="full_enabled" /> Enabled</label>
+    <div class="row">
+      <label>Color <input type="color" id="full_color" /></label>
+      <label>Opacity <input type="range" id="full_opacity" min="0" max="1" step="0.05" /></label>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Playback</legend>
+    <label>Player position
+      <select id="player_location">
+        <option value="up">Top of page</option>
+        <option value="below">Bottom of page</option>
+      </select>
+    </label>
+    <label>Initial sentences to buffer
+      <input type="number" id="num_initial" min="1" max="20" />
+    </label>
+  </fieldset>
+
+  <fieldset>
+    <legend>Model</legend>
+    <label>Model
+      <select id="model">
+        <option value="kokoro">kokoro</option>
+      </select>
+    </label>
+    <label>Voice <select id="voice"></select></label>
+    <label>Keep-warm (minutes)
+      <input type="number" id="keep_warm" min="1" />
+    </label>
+    <label>Server URL
+      <input type="text" id="server_url" size="40" />
+    </label>
+  </fieldset>
+
+  <fieldset>
+    <legend>Sentence splitting</legend>
+    <label>Sentence delimiter <input type="text" id="delim" size="10" /></label>
+    <label>Max words per sentence
+      <input type="number" id="max_words" min="1" max="500" />
+    </label>
+  </fieldset>
+
+  <button class="save"  id="save">Save settings</button>
+  <button class="reset" id="reset">Reset to defaults</button>
+  <span class="saved" id="saved-msg" hidden>Saved.</span>
+
+  <script type="module" src="options.js"></script>
+</body>
+</html>
