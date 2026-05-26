@@ -23,11 +23,11 @@
   const NS = (window.__ReadAloud ||= {});
   if (NS.AudioQueue) return;
 
-  // 1.5 s window after a "prev" click during which a second click is treated
+  // 1 s window after a "prev" click during which a second click is treated
   // as "go further back" regardless of how far we have replayed into the
   // current sentence. Without this, a second click after ~0.5 s lands inside
   // the just-restarted sentence and the user can't escape it.
-  const PREV_DOUBLECLICK_MS = 1500;
+  const PREV_DOUBLECLICK_MS = 1000;
 
   class AudioQueue {
     constructor() {
