@@ -1,325 +1,318 @@
-// Web Audio playback queue.
+// Audio playback queue backed by HTMLAudioElement.
 //
 // Each "sentence" arrives as a Float32 PCM buffer + the server's per-word
-// timing. We:
-//   - Store the AudioBuffer in `_buffers` (the raw data, never released).
-//   - Assign each word a stable globalIdx the first time we see it.
-//   - "Schedule" segments by creating BufferSourceNodes. Segments can be
-//     torn down and rebuilt — for speed changes or for sentence-jump —
-//     without losing the underlying audio data or the globalIdx mapping.
+// timing. We encode it to a WAV blob and play it through an <audio> element.
+//
+// Why <audio> instead of AudioBufferSourceNode? Speed changes via
+// HTMLMediaElement.playbackRate preserve pitch (preservesPitch=true is the
+// browser default). AudioBufferSourceNode.playbackRate is a pure time scale,
+// which shifts pitch — i.e. the "squeaky chipmunk" effect.
+//
+// Time semantics:
+//   - currentTime()  -> media position in the OVERALL read (in
+//     buffer-seconds at rate=1; rate-independent). Goes down on prev/next,
+//     freezes during buffering, advances steadily during playback.
+//   - totalScheduledDuration() -> sum of generated buffer durations
+//     (rate-independent). The user-visible total = this + a server-side
+//     remaining-words estimate that content.js layers on top.
+//
+// Alignment is stored in media-position units, so word activation is
+// independent of playback rate and survives sentence jumps cleanly.
 
 (function () {
   const NS = (window.__ReadAloud ||= {});
   if (NS.AudioQueue) return;
 
+  // 1.5 s window after a "prev" click during which a second click is treated
+  // as "go further back" regardless of how far we have replayed into the
+  // current sentence. Without this, a second click after ~0.5 s lands inside
+  // the just-restarted sentence and the user can't escape it.
+  const PREV_DOUBLECLICK_MS = 1500;
+
   class AudioQueue {
     constructor() {
-      this.ctx = null;
-      this.gain = null;
-      this.scheduledUntil = 0;
-      this.playbackRate = 1.0;
-      this.volume = 1.0;
-
-      // Raw data, indexed by enqueue order. Never modified after push (except
-      // the words' globalIdx is assigned once on first store).
-      // [{ buffer, words: [{text, start, end, globalIdx}], sentenceIdx }]
+      // Raw audio data + alignment. Indexed by enqueue order.
+      // [{ url, duration, words: [{text, start, end, globalIdx, mediaStart, mediaEnd}], sentenceIdx }]
       this._buffers = [];
 
-      // Active scheduling. Rebuilt on speed change / sentence jump.
-      // [{ source, startAt, duration, bufferIdx, offset }]
-      this._segments = [];
-
-      // Words currently visible to the active-word tick. Rebuilt alongside
-      // _segments; words that have already played out are KEPT here so the
-      // highlight history is preserved.
+      // Flat alignment in media-position units, for the active-word tick.
       this.alignment = [];
 
       this.globalIdxCounter = 0;
+      this.playbackRate = 1.0;
+      this.volume = 1.0;
+
+      // Playback state.
+      this._currentBufferIdx = -1;
+      this._audio = null;     // active <audio> element
+      this._wantPlaying = true;
+      this._mediaPositionAtCurrentStart = 0; // sum of buffer durations before _currentBufferIdx
+
+      this.endOfStream = false;
+      this._lastPrevClickTs = 0;
+
       this.onWordAdvance = null;
       this.onBuffering = null;
+      this.onAutoplayBlocked = null;
+
       this._rafHandle = null;
-      this._totalAudioDuration = 0;
-      this.endOfStream = false;
+      this._started = false;
     }
 
     async start() {
-      if (this.ctx) return;
-      this.ctx = new (window.AudioContext || window.webkitAudioContext)();
-      try { await this.ctx.resume(); } catch (_) {}
-      console.log("[readaloud] AudioContext state=", this.ctx.state, "sampleRate=", this.ctx.sampleRate);
-      this.gain = this.ctx.createGain();
-      this.gain.gain.value = this.volume;
-      this.gain.connect(this.ctx.destination);
-      this.scheduledUntil = this.ctx.currentTime;
+      if (this._started) return;
+      this._audio = this._makeAudioElement();
+      this._started = true;
       this._tick();
+      // If buffers were enqueued before start(), kick off playback.
+      if (this._buffers.length > 0 && this._currentBufferIdx < 0) {
+        this._loadBuffer(0);
+      }
     }
 
-    /** Append a new sentence to the play queue. */
+    _makeAudioElement() {
+      const a = new Audio();
+      a.preload = "auto";
+      a.volume = this.volume;
+      a.playbackRate = this.playbackRate;
+      try { a.preservesPitch = true; } catch (_) {}
+      try { a.mozPreservesPitch = true; } catch (_) {}
+      a.addEventListener("ended", () => this._onAudioEnded());
+      a.addEventListener("error", (e) => console.warn("[readaloud] <audio> error", e));
+      return a;
+    }
+
     enqueueSentence(float32Audio, sampleRate, words, sentenceIdx) {
-      if (!this.ctx) return;
-      const buffer = this.ctx.createBuffer(1, float32Audio.length, sampleRate);
-      buffer.getChannelData(0).set(float32Audio);
+      const duration = float32Audio.length / sampleRate;
+      const wavBlob = float32ToWavBlob(float32Audio, sampleRate);
+      const url = URL.createObjectURL(wavBlob);
 
-      const stored = (words || []).map((w) => ({
-        text: w.text,
-        start: w.start,
-        end: w.end,
-        globalIdx: this.globalIdxCounter++,
-      }));
-      const bufferIdx = this._buffers.length;
-      this._buffers.push({ buffer, words: stored, sentenceIdx });
+      // Sum of all prior buffer durations = media offset where this sentence starts.
+      let mediaOffset = 0;
+      for (const b of this._buffers) mediaOffset += b.duration;
 
-      // Append-only schedule: pick up where the last segment ended.
-      this._scheduleFromBuffer(bufferIdx, 0, this.scheduledUntil);
-    }
-
-    /** Schedule one buffer at `startAt`, starting playback from `offset`
-     *  seconds into the buffer. Adds a segment + alignment entries for the
-     *  words that fall after `offset`. */
-    _scheduleFromBuffer(bufferIdx, offset, startAt) {
-      const { buffer, words, sentenceIdx } = this._buffers[bufferIdx];
-      const startAtClamped = Math.max(this.ctx.currentTime, startAt);
-
-      const src = this.ctx.createBufferSource();
-      src.buffer = buffer;
-      src.playbackRate.value = this.playbackRate;
-      src.connect(this.gain);
-      src.start(startAtClamped, offset);
-
-      const bufferRemaining = Math.max(0, buffer.duration - offset);
-      const realDuration = bufferRemaining / this.playbackRate;
-
-      this._segments.push({
-        source: src,
-        startAt: startAtClamped,
-        duration: realDuration,
-        bufferIdx,
-        offset,
-      });
-
-      for (const w of words) {
-        if (w.end <= offset) continue;
-        const startInBuffer = Math.max(w.start, offset);
-        this.alignment.push({
-          absStart: startAtClamped + (startInBuffer - offset) / this.playbackRate,
-          absEnd:   startAtClamped + (w.end - offset) / this.playbackRate,
-          globalIdx: w.globalIdx,
+      const stored = (words || []).map((w) => {
+        const idx = this.globalIdxCounter++;
+        const entry = {
           text: w.text,
+          start: w.start,
+          end: w.end,
+          globalIdx: idx,
+          mediaStart: mediaOffset + w.start,
+          mediaEnd: mediaOffset + w.end,
+        };
+        // Mirror into the flat alignment for fast tick lookup.
+        this.alignment.push({
+          mediaStart: entry.mediaStart,
+          mediaEnd: entry.mediaEnd,
+          globalIdx: entry.globalIdx,
+          text: entry.text,
           sentenceIdx,
         });
-      }
+        return entry;
+      });
 
-      this.scheduledUntil = startAtClamped + realDuration;
-      this._totalAudioDuration += realDuration;
+      this._buffers.push({ url, duration, words: stored, sentenceIdx });
+
+      // First sentence ever enqueued — kick off playback.
+      if (this._currentBufferIdx < 0 && this._started) {
+        this._loadBuffer(0);
+      }
+    }
+
+    _loadBuffer(bufferIdx) {
+      if (!this._audio) return;
+      if (bufferIdx < 0 || bufferIdx >= this._buffers.length) return;
+      this._currentBufferIdx = bufferIdx;
+      // Sum of durations BEFORE this buffer — useful for position math.
+      let off = 0;
+      for (let i = 0; i < bufferIdx; i++) off += this._buffers[i].duration;
+      this._mediaPositionAtCurrentStart = off;
+
+      this._audio.src = this._buffers[bufferIdx].url;
+      this._audio.currentTime = 0;
+      this._audio.playbackRate = this.playbackRate;
+      try { this._audio.preservesPitch = true; } catch (_) {}
+      if (this._wantPlaying) {
+        this._audio.play().catch((e) => {
+          if (e && e.name === "NotAllowedError") {
+            this._wantPlaying = false;
+            this.onAutoplayBlocked?.();
+          } else {
+            console.warn("[readaloud] play() rejected", e?.name || e);
+          }
+        });
+      }
+    }
+
+    _onAudioEnded() {
+      const next = this._currentBufferIdx + 1;
+      if (next < this._buffers.length) {
+        this._loadBuffer(next);
+      } else {
+        // Reached the end of currently-known media. If stream is closed we're
+        // done; otherwise we'll resume when a new sentence is enqueued.
+        // Note: enqueueSentence(0) re-kicks _loadBuffer if _currentBufferIdx
+        // stays at the last index — we let the next enqueue advance it.
+      }
     }
 
     setVolume(v) {
       this.volume = v;
-      if (this.gain) this.gain.gain.value = v;
+      if (this._audio) this._audio.volume = v;
     }
 
-    /** Change the playback rate. Already-played audio stays played; the audio
-     *  currently playing and everything queued behind it is torn down and
-     *  re-scheduled at the new rate, so the change is audibly immediate AND
-     *  the displayed total time updates accordingly. */
     setSpeed(r) {
-      if (!this.ctx) { this.playbackRate = r; return; }
-      if (r === this.playbackRate) return;
-      this._rescheduleFromNow(r, /* jumpBufferIdx */ null, /* jumpOffset */ 0);
+      this.playbackRate = r;
+      if (this._audio) this._audio.playbackRate = r;
     }
 
-    /** Jump to the start of the buffer at index `bufferIdx`. */
-    _jumpToBuffer(bufferIdx) {
-      if (!this.ctx) return;
-      bufferIdx = Math.max(0, Math.min(this._buffers.length - 1, bufferIdx));
-      this._rescheduleFromNow(this.playbackRate, bufferIdx, 0);
+    pause() {
+      this._wantPlaying = false;
+      this._audio?.pause();
     }
 
-    /** Tear down currently-playing + future segments, optionally jump to a
-     *  different buffer position, optionally change rate, then reschedule
-     *  from `now`. Already-played alignment entries are preserved so the
-     *  highlight history isn't lost. */
-    _rescheduleFromNow(newRate, jumpBufferIdx, jumpOffset) {
-      const now = this.ctx.currentTime;
-
-      let curSegIdx = -1;
-      let curBufferIdx;
-      let curBufferOffset = 0;
-      for (let i = 0; i < this._segments.length; i++) {
-        const seg = this._segments[i];
-        if (now >= seg.startAt + seg.duration) continue; // already done
-        curSegIdx = i;
-        if (now > seg.startAt) {
-          const elapsedInSeg = now - seg.startAt;
-          curBufferOffset = seg.offset + elapsedInSeg * this.playbackRate;
-        } else {
-          curBufferOffset = seg.offset;
-        }
-        curBufferIdx = seg.bufferIdx;
-        break;
-      }
-
-      // Stop every segment that isn't already finished.
-      for (let i = (curSegIdx >= 0 ? curSegIdx : 0); i < this._segments.length; i++) {
-        const seg = this._segments[i];
-        try { seg.source.stop(); } catch (_) {}
-      }
-
-      // Drop the torn-down portion. For the segment that's CURRENTLY playing,
-      // only the unplayed portion comes off _totalAudioDuration — the
-      // already-played time stays counted, so the user-visible total stays
-      // "elapsed + remaining" rather than collapsing to just "remaining".
-      const removed = curSegIdx >= 0 ? this._segments.splice(curSegIdx) : [];
-      let unplayedRemoved = 0;
-      for (let i = 0; i < removed.length; i++) {
-        const seg = removed[i];
-        const segEnd = seg.startAt + seg.duration;
-        if (i === 0 && now > seg.startAt && now < segEnd) {
-          unplayedRemoved += segEnd - now;
-        } else {
-          unplayedRemoved += seg.duration;
-        }
-      }
-      this._totalAudioDuration -= unplayedRemoved;
-
-      // Keep already-played alignment entries; drop the rest, they'll be
-      // re-emitted by _scheduleFromBuffer with new times.
-      this.alignment = this.alignment.filter((w) => w.absEnd < now);
-
-      this.playbackRate = newRate;
-
-      let startBufferIdx;
-      let startOffset;
-      if (jumpBufferIdx !== null) {
-        startBufferIdx = jumpBufferIdx;
-        startOffset = jumpOffset;
-      } else if (curSegIdx >= 0) {
-        startBufferIdx = curBufferIdx;
-        startOffset = curBufferOffset;
-      } else {
-        // Nothing was playing AND no jump — just remember the new rate.
-        return;
-      }
-
-      // Reschedule from that buffer onwards.
-      let cursor = now;
-      this.scheduledUntil = now;
-      this._scheduleFromBuffer(startBufferIdx, startOffset, cursor);
-      cursor = this.scheduledUntil;
-      for (let i = startBufferIdx + 1; i < this._buffers.length; i++) {
-        this._scheduleFromBuffer(i, 0, cursor);
-        cursor = this.scheduledUntil;
+    resume() {
+      this._wantPlaying = true;
+      if (this._audio && this._audio.paused) {
+        this._audio.play().catch(() => {});
       }
     }
-
-    /** Jump to the previous sentence boundary.
-     *  If we're > 0.5 s into the current sentence, jumps to *current* sentence's
-     *  start (typical media-player semantics). Otherwise jumps to the prior
-     *  sentence (clamped to 0). */
-    prevSentence() {
-      if (!this.ctx || this._buffers.length === 0) return;
-      const now = this.ctx.currentTime;
-      let cur = -1;
-      for (let i = 0; i < this._segments.length; i++) {
-        const seg = this._segments[i];
-        if (now >= seg.startAt && now < seg.startAt + seg.duration) { cur = i; break; }
-      }
-      let targetBufferIdx;
-      if (cur < 0) {
-        targetBufferIdx = this._segments.length
-          ? this._segments[this._segments.length - 1].bufferIdx
-          : 0;
-      } else {
-        const seg = this._segments[cur];
-        const elapsedInSeg = now - seg.startAt;
-        if (elapsedInSeg > 0.5 || seg.bufferIdx === 0) {
-          targetBufferIdx = seg.bufferIdx;
-        } else {
-          targetBufferIdx = seg.bufferIdx - 1;
-        }
-      }
-      this._jumpToBuffer(targetBufferIdx);
-    }
-
-    /** Jump to the next sentence buffer (if any). */
-    nextSentence() {
-      if (!this.ctx || this._buffers.length === 0) return;
-      const now = this.ctx.currentTime;
-      let cur = -1;
-      for (let i = 0; i < this._segments.length; i++) {
-        const seg = this._segments[i];
-        if (now >= seg.startAt && now < seg.startAt + seg.duration) { cur = i; break; }
-      }
-      if (cur < 0) return;
-      const seg = this._segments[cur];
-      const targetBufferIdx = Math.min(this._buffers.length - 1, seg.bufferIdx + 1);
-      if (targetBufferIdx === seg.bufferIdx) return;
-      this._jumpToBuffer(targetBufferIdx);
-    }
-
-    pause() { this.ctx?.suspend().catch(() => {}); }
-    resume() { this.ctx?.resume().catch(() => {}); }
 
     stop() {
       if (this._rafHandle) cancelAnimationFrame(this._rafHandle);
       this._rafHandle = null;
-      if (this.ctx) {
-        try { this.ctx.close(); } catch (_) {}
-        this.ctx = null;
-        this.gain = null;
+      if (this._audio) {
+        try { this._audio.pause(); } catch (_) {}
+        try { this._audio.src = ""; } catch (_) {}
+        this._audio = null;
       }
-      this.alignment = [];
-      this.scheduledUntil = 0;
-      this._totalAudioDuration = 0;
+      for (const b of this._buffers) {
+        try { URL.revokeObjectURL(b.url); } catch (_) {}
+      }
       this._buffers = [];
-      this._segments = [];
+      this.alignment = [];
+      this._currentBufferIdx = -1;
+      this._mediaPositionAtCurrentStart = 0;
       this.globalIdxCounter = 0;
       this.endOfStream = false;
+      this._started = false;
+      this._lastPrevClickTs = 0;
     }
 
     markEndOfStream() { this.endOfStream = true; }
 
-    isFinished() {
-      if (!this.ctx) return false;
-      return this.endOfStream && this.ctx.currentTime >= this.scheduledUntil;
+    /** Position in media-seconds (rate-independent), measured across the
+     *  whole read. */
+    currentTime() {
+      if (this._currentBufferIdx < 0) return 0;
+      const intoCurrent = this._audio
+        ? Math.min(this._audio.currentTime || 0, this._buffers[this._currentBufferIdx]?.duration || 0)
+        : 0;
+      return this._mediaPositionAtCurrentStart + intoCurrent;
     }
 
-    currentTime() {
-      if (!this.ctx) return 0;
-      const now = this.ctx.currentTime;
-      let elapsed = 0;
-      for (const seg of this._segments) {
-        if (now >= seg.startAt + seg.duration) {
-          elapsed += seg.duration;
-        } else if (now > seg.startAt) {
-          elapsed += now - seg.startAt;
-          break;
-        } else {
-          break;
-        }
-      }
-      return elapsed;
+    /** Total media-seconds of generated audio (rate-independent). */
+    totalScheduledDuration() {
+      let t = 0;
+      for (const b of this._buffers) t += b.duration;
+      return t;
     }
 
     isBuffering() {
-      if (!this.ctx) return false;
+      if (!this._audio || !this._started) return false;
       if (this.endOfStream) return false;
-      return this.ctx.currentTime >= this.scheduledUntil - 0.05;
+      // We're buffering iff we've reached the end of all known audio but the
+      // stream hasn't been closed yet.
+      const atEndOfCurrent = this._audio.ended;
+      const noMore = this._currentBufferIdx >= this._buffers.length - 1;
+      return atEndOfCurrent && noMore;
     }
 
-    totalScheduledDuration() { return this._totalAudioDuration; }
+    isFinished() {
+      if (!this._audio) return false;
+      if (!this.endOfStream) return false;
+      const noMore = this._currentBufferIdx >= this._buffers.length - 1;
+      return noMore && (this._audio.ended || this._audio.duration === 0);
+    }
+
+    /** Jump to the start of the previous sentence's buffer. Two-click logic:
+     *  if a second prev is clicked within PREV_DOUBLECLICK_MS, always step
+     *  back one buffer (even if we already restarted the current one). */
+    prevSentence() {
+      if (this._buffers.length === 0) return;
+      const wallNow = Date.now();
+      const isRapidRepeat = (wallNow - this._lastPrevClickTs) < PREV_DOUBLECLICK_MS;
+      this._lastPrevClickTs = wallNow;
+
+      const cur = this._currentBufferIdx < 0 ? 0 : this._currentBufferIdx;
+      const elapsedInCurrent = this._audio?.currentTime || 0;
+
+      let target;
+      if (isRapidRepeat) {
+        target = Math.max(0, cur - 1);
+      } else if (elapsedInCurrent > 0.5 || cur === 0) {
+        target = cur;
+      } else {
+        target = cur - 1;
+      }
+      this._loadBuffer(target);
+    }
+
+    nextSentence() {
+      if (this._buffers.length === 0) return;
+      const cur = this._currentBufferIdx < 0 ? 0 : this._currentBufferIdx;
+      const target = Math.min(this._buffers.length - 1, cur + 1);
+      if (target === cur) return;
+      this._loadBuffer(target);
+    }
 
     _tick() {
-      if (!this.ctx) return;
-      const now = this.ctx.currentTime;
+      const pos = this.currentTime();
       let activeIdx = -1;
       for (const w of this.alignment) {
-        if (w.absStart <= now && now < w.absEnd) { activeIdx = w.globalIdx; break; }
+        if (w.mediaStart <= pos && pos < w.mediaEnd) { activeIdx = w.globalIdx; break; }
       }
-      this.onWordAdvance?.(activeIdx, this.alignment, now);
+      this.onWordAdvance?.(activeIdx, this.alignment, pos);
       this.onBuffering?.(this.isBuffering());
       this._rafHandle = requestAnimationFrame(() => this._tick());
     }
+  }
+
+  // ─── WAV encoding ────────────────────────────────────────────────────────
+
+  function float32ToWavBlob(f32, sampleRate) {
+    const numSamples = f32.length;
+    const buffer = new ArrayBuffer(44 + numSamples * 2);
+    const view = new DataView(buffer);
+    // RIFF header
+    writeStr(view, 0, "RIFF");
+    view.setUint32(4, 36 + numSamples * 2, true);
+    writeStr(view, 8, "WAVE");
+    // fmt chunk
+    writeStr(view, 12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);          // PCM
+    view.setUint16(22, 1, true);          // mono
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    // data chunk
+    writeStr(view, 36, "data");
+    view.setUint32(40, numSamples * 2, true);
+    // PCM samples (16-bit, little-endian)
+    let off = 44;
+    for (let i = 0; i < numSamples; i++) {
+      const s = Math.max(-1, Math.min(1, f32[i]));
+      view.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      off += 2;
+    }
+    return new Blob([buffer], { type: "audio/wav" });
+  }
+
+  function writeStr(view, offset, str) {
+    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
   }
 
   NS.AudioQueue = AudioQueue;

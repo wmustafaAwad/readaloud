@@ -63,23 +63,21 @@ test("AudioQueue: markEndOfStream stops isBuffering once audio is done", async (
     await q.start();
 
     const sr = 24000;
-    const halfSec = new Float32Array(sr / 2); // 0.5 s of silence
+    const halfSec = new Float32Array(sr / 2); // 0.5 s
+    for (let i = 0; i < halfSec.length; i++) halfSec[i] = 0.01 * Math.sin(i * 0.01);
     q.enqueueSentence(halfSec, sr, [{ text: "x", start: 0, end: 0.5 }], 0);
 
-    // While audio is still playing: buffering=false, finished=false.
-    await new Promise((r) => setTimeout(r, 100));
+    // Mid-playback (~0.2 s in): buffering=false, finished=false.
+    await new Promise((r) => setTimeout(r, 200));
     const mid_buffering = q.isBuffering();
     const mid_finished  = q.isFinished?.() ?? false;
 
-    // Right after audio ends but before markEndOfStream(): buffering MUST be true
-    // (the queue is genuinely waiting for more audio).
+    // Past audio end, stream still open -> buffering=true, finished=false.
     await new Promise((r) => setTimeout(r, 600));
     const before_mark_buffering = q.isBuffering();
     const before_mark_finished  = q.isFinished?.() ?? false;
 
     q.markEndOfStream?.();
-
-    // After markEndOfStream() and audio is done: buffering=false, finished=true.
     await new Promise((r) => setTimeout(r, 50));
     const after_mark_buffering = q.isBuffering();
     const after_mark_finished  = q.isFinished?.() ?? false;

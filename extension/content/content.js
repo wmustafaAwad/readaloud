@@ -155,32 +155,24 @@
     }
     wrappedCount = highlighter.wrapRange(range);
 
-    // Wire the player's Play button to also resume the AudioContext if it's
-    // suspended by Chrome's autoplay policy. The right-click menu gesture
-    // typically doesn't carry far enough to satisfy the policy automatically.
-    player.setPlayHandler(async () => {
+    // The play button always toggles between pause and resume. The user's
+    // click satisfies any pending autoplay policy automatically.
+    player.setPlayHandler(() => {
       const playing = player.togglePlaying();
-      if (playing) {
-        if (queue?.ctx?.state === "suspended") {
-          await queue.ctx.resume();
-        } else {
-          queue?.resume();
-        }
-      } else {
-        queue?.pause();
-      }
+      if (playing) queue?.resume();
+      else queue?.pause();
     });
 
     let doneAnnounced = false;
-    queue.onWordAdvance = (idx, alignment, now) => {
+    queue.onWordAdvance = (idx, alignment, mediaPos) => {
       highlighter?.setActive(idx);
       player?.setCurrentTime(queue.currentTime());
-      const spoken = alignment.filter((w) => w.absEnd < now).length;
+      const spoken = alignment.filter((w) => w.mediaEnd < mediaPos).length;
       player?.setWordCount(spoken);
 
       if (queue.endOfStream) {
-        // Server is done generating — total is now exactly the scheduled
-        // audio's duration, no estimate.
+        // Server is done generating — total is exactly the sum of generated
+        // buffer durations, no estimate.
         player?.setTotalEstimate(queue.totalScheduledDuration());
         if (queue.isFinished() && !doneAnnounced) {
           doneAnnounced = true;
@@ -189,7 +181,7 @@
         }
       } else {
         const wordsLeft = Math.max(0, wrappedCount - alignment.length);
-        const observedWpm = computeObservedWpm(alignment, now);
+        const observedWpm = computeObservedWpm(alignment, mediaPos);
         const estLeftS = estimateRemainingSec(wordsLeft, observedWpm);
         player?.setTotalEstimate(queue.totalScheduledDuration() + estLeftS);
       }
@@ -204,14 +196,15 @@
       player?.setBuffering(b);
     };
 
-    await queue.start();
-
-    // If the AudioContext started suspended (Chrome autoplay policy), flip the
-    // player into a "click ⏵ to start" state instead of pretending we're playing.
-    if (queue.ctx?.state === "suspended") {
+    queue.onAutoplayBlocked = () => {
+      // The user's right-click → menu gesture didn't carry far enough to
+      // satisfy Chrome's autoplay policy. Flip the player into a
+      // "click ⏵ to start" state.
       player.setPaused(true);
       player.setModelStatus("ready_click_play");
-    }
+    };
+
+    await queue.start();
 
     // Delegate the SSE fetch to the background service worker so it runs in the
     // extension's own origin. This keeps PNA happy on HTTPS pages and uses the
@@ -262,11 +255,11 @@
     }
   }
 
-  function computeObservedWpm(alignment, now) {
-    const spoken = alignment.filter((w) => w.absEnd < now);
+  function computeObservedWpm(alignment, mediaPos) {
+    const spoken = alignment.filter((w) => w.mediaEnd < mediaPos);
     if (spoken.length < 2) return 183;
     const elapsedMin =
-      (spoken[spoken.length - 1].absEnd - spoken[0].absStart) / 60;
+      (spoken[spoken.length - 1].mediaEnd - spoken[0].mediaStart) / 60;
     return elapsedMin > 0 ? spoken.length / elapsedMin : 183;
   }
 
