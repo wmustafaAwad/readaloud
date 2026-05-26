@@ -222,11 +222,18 @@
     isBuffering() {
       if (!this._audio || !this._started) return false;
       if (this.endOfStream) return false;
-      // We're buffering iff we've reached the end of all known audio but the
-      // stream hasn't been closed yet.
       const atEndOfCurrent = this._audio.ended;
       const noMore = this._currentBufferIdx >= this._buffers.length - 1;
       return atEndOfCurrent && noMore;
+    }
+
+    /** Returns one of: "idle" | "playing" | "buffering" | "playback_done". */
+    playbackPhase() {
+      if (this.isFinished()) return "playback_done";
+      if (!this._audio || !this._started || this._currentBufferIdx < 0) return "idle";
+      if (this.isBuffering()) return "buffering";
+      if (this._audio.paused) return "idle";
+      return "playing";
     }
 
     isFinished() {

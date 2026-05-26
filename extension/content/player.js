@@ -25,9 +25,15 @@ button {
   min-width: 32px;
 }
 button:hover { background: #333; }
-.status { flex: 1; opacity: 0.85; }
-.status.buffering { animation: ra-blink 1s steps(2) infinite; color: #ffc107; }
-.status.error { color: #ff5252; opacity: 1; }
+.phases { flex: 1; display: flex; gap: 14px; align-items: center; opacity: 0.85; font-size: 12px; }
+.phase { display: inline-flex; align-items: center; gap: 4px; }
+.phase .lbl { opacity: 0.55; }
+.phase--server .val { color: #80cbc4; }
+.phase--playback .val { color: #fff176; }
+.phase--playback.is-buffering .val { color: #ffc107; animation: ra-blink 1s steps(2) infinite; }
+.phase--playback.is-done .val { color: #aed581; }
+.phase--server.is-done .val { color: #aed581; }
+.error-msg { color: #ff5252; opacity: 1; font-size: 12px; }
 @keyframes ra-blink { 50% { opacity: 0.3; } }
 select {
   background: #222; color: #f5f5f5;
@@ -56,7 +62,11 @@ input[type="range"] { accent-color: #4dd0e1; }
   <input id="vol" type="range" min="0" max="1" step="0.05" value="1" style="width:90px;">
   <span id="time">0:00 / 0:00</span>
   <span id="words" class="muted">0 words</span>
-  <span class="status" id="status">Ready</span>
+  <span class="phases">
+    <span class="phase phase--server" id="server-phase"><span class="lbl">server:</span> <span class="val" id="server-phase-val">…</span></span>
+    <span class="phase phase--playback" id="playback-phase"><span class="lbl">playback:</span> <span class="val" id="playback-phase-val">idle</span></span>
+    <span class="error-msg" id="error-msg" hidden></span>
+  </span>
 </div>
 `;
 
@@ -123,32 +133,45 @@ input[type="range"] { accent-color: #4dd0e1; }
       if (this.root)
         this.root.getElementById("words").textContent = `${n} words`;
     }
-    setBuffering(b) {
+    /** Server-side phase: "loading_model" | "ready" | "generating" | "generation_done"
+     *  (or "ready_click_play" — special UX state used when Chrome's autoplay
+     *  policy blocked the initial play; surfaced as a server-phase hint so the
+     *  user knows what to do). */
+    setServerPhase(phase) {
       if (!this.root) return;
-      const st = this.root.getElementById("status");
-      if (b) {
-        st.classList.add("buffering");
-        st.textContent = "Buffering…";
-      } else if (st.classList.contains("buffering")) {
-        st.classList.remove("buffering");
-        st.textContent = "Playing";
-      }
+      const root = this.root.getElementById("server-phase");
+      const val = this.root.getElementById("server-phase-val");
+      root.classList.toggle("is-done", phase === "generation_done");
+      val.textContent =
+        phase === "loading_model"     ? "loading model…" :
+        phase === "ready"             ? "ready" :
+        phase === "generating"        ? "generating…" :
+        phase === "generation_done"   ? "generation done" :
+        phase === "ready_click_play"  ? "click ⏵ to start (autoplay blocked)" :
+        phase;
     }
-    setModelStatus(phase) {
+
+    /** Playback phase: "idle" | "playing" | "buffering" | "playback_done". */
+    setPlaybackPhase(phase) {
       if (!this.root) return;
-      const st = this.root.getElementById("status");
-      st.classList.remove("error", "buffering");
-      st.textContent =
-        phase === "model_loading"      ? "Loading model…" :
-        phase === "model_ready"        ? "Ready" :
-        phase === "ready_click_play"   ? "Click ⏵ to start (browser autoplay block)" :
-        phase === "done"               ? "Done" : phase;
+      const root = this.root.getElementById("playback-phase");
+      const val = this.root.getElementById("playback-phase-val");
+      root.classList.toggle("is-buffering", phase === "buffering");
+      root.classList.toggle("is-done", phase === "playback_done");
+      val.textContent =
+        phase === "idle"          ? "idle" :
+        phase === "playing"       ? "playing" :
+        phase === "buffering"     ? "buffering…" :
+        phase === "playback_done" ? "playback done" :
+        phase;
     }
+
     setError(msg) {
       if (!this.root) return;
-      const st = this.root.getElementById("status");
-      st.classList.add("error");
-      st.textContent = msg;
+      const e = this.root.getElementById("error-msg");
+      if (!msg) { e.hidden = true; e.textContent = ""; return; }
+      e.hidden = false;
+      e.textContent = msg;
     }
 
     /** Replace the default play-button handler (used to integrate AudioContext.resume). */

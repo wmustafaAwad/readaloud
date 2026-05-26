@@ -151,29 +151,30 @@ test("Extension: after SSE 'done', no 'Buffering' and total time is exact", asyn
   // Player must appear.
   await page.waitForFunction(() => !!document.getElementById("ra-player-host"), null, { timeout: 20_000 });
 
-  // Wait for SSE done — surfaced via the player's status text.
-  // (Phase "done" is set only after queue.isFinished() — i.e. SSE done + audio done.)
+  // Wait for end-of-playback — surfaced as playbackPhase = "playback done"
+  // (set only after queue.isFinished(): SSE 'done' + all audio actually played).
   await page.waitForFunction(
     () => {
       const host = document.getElementById("ra-player-host");
-      const status = host?.shadowRoot?.getElementById("status")?.textContent || "";
-      return status === "Done";
+      const pb = host?.shadowRoot?.getElementById("playback-phase-val")?.textContent || "";
+      return pb.trim() === "playback done";
     },
     null, { timeout: 120_000 }
   );
 
-  // Now assert: status is NOT "Buffering..." and the displayed total time equals
-  // the displayed current time (i.e. the "elapsed" half catches up to the "total"
-  // half, no leftover estimate hanging on past the actual audio end).
+  // Now assert: playback-phase is not 'buffering', server-phase reached
+  // 'generation done', and the displayed elapsed/total halves agree.
   const finalState = await page.evaluate(() => {
     const host = document.getElementById("ra-player-host");
     const root = host?.shadowRoot;
-    const status = root?.getElementById("status")?.textContent || "";
+    const serverPhase   = root?.getElementById("server-phase-val")?.textContent?.trim() || "";
+    const playbackPhase = root?.getElementById("playback-phase-val")?.textContent?.trim() || "";
     const timeTxt = root?.getElementById("time")?.textContent || "";
-    return { status, timeTxt };
+    return { serverPhase, playbackPhase, timeTxt };
   });
 
-  expect(finalState.status).not.toContain("Buffering");
+  expect(finalState.serverPhase).toBe("generation done");
+  expect(finalState.playbackPhase).toBe("playback done");
   // timeTxt format is "M:SS / M:SS" or "H:MM:SS / H:MM:SS". Parse both halves.
   const m = finalState.timeTxt.match(/^(\S+)\s*\/\s*(\S+)$/);
   expect(m).not.toBeNull();

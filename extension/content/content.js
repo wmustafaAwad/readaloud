@@ -143,7 +143,8 @@
       },
     });
     player.mount();
-    player.setModelStatus("loading");
+    player.setServerPhase("loading_model");
+    player.setPlaybackPhase("idle");
 
     highlighter = new NS.Highlighter();
     highlighter.setStyles(settings.full_highlight, settings.word_highlight);
@@ -163,7 +164,7 @@
       else queue?.pause();
     });
 
-    let doneAnnounced = false;
+    let lastPlaybackPhase = null;
     queue.onWordAdvance = (idx, alignment, mediaPos) => {
       highlighter?.setActive(idx);
       player?.setCurrentTime(queue.currentTime());
@@ -174,34 +175,29 @@
         // Server is done generating — total is exactly the sum of generated
         // buffer durations, no estimate.
         player?.setTotalEstimate(queue.totalScheduledDuration());
-        if (queue.isFinished() && !doneAnnounced) {
-          doneAnnounced = true;
-          player?.setBuffering(false);
-          player?.setModelStatus("done");
-        }
       } else {
         const wordsLeft = Math.max(0, wrappedCount - alignment.length);
         const observedWpm = computeObservedWpm(alignment, mediaPos);
         const estLeftS = estimateRemainingSec(wordsLeft, observedWpm);
         player?.setTotalEstimate(queue.totalScheduledDuration() + estLeftS);
       }
-    };
-    queue.onBuffering = (b) => {
-      // Suppress the buffering indicator once the stream is closed — anything
-      // past the last scheduled audio is end-of-content, not a stall.
-      if (queue.endOfStream) {
-        player?.setBuffering(false);
-        return;
+
+      // Mirror the queue's current playback phase into the player.
+      const pp = queue.playbackPhase();
+      if (pp !== lastPlaybackPhase) {
+        lastPlaybackPhase = pp;
+        player?.setPlaybackPhase(pp);
       }
-      player?.setBuffering(b);
     };
+    // onBuffering is still fired by the queue but we drive the display off
+    // playbackPhase, which is the single source of truth.
 
     queue.onAutoplayBlocked = () => {
       // The user's right-click → menu gesture didn't carry far enough to
       // satisfy Chrome's autoplay policy. Flip the player into a
       // "click ⏵ to start" state.
       player.setPaused(true);
-      player.setModelStatus("ready_click_play");
+      player.setServerPhase("ready_click_play");
     };
 
     await queue.start();
@@ -232,13 +228,20 @@
     streamPort.postMessage({ cmd: "start", url, body });
   }
 
+  let firstSentenceSeen = false;
+
   function handleEvent({ event, data }) {
     console.log("[readaloud] SSE event:", event, data?.idx ?? data?.phase ?? "");
     if (event === "status") {
-      player?.setModelStatus(data.phase);
+      if (data.phase === "model_loading") player?.setServerPhase("loading_model");
+      else if (data.phase === "model_ready") player?.setServerPhase("ready");
     } else if (event === "sentence") {
       const audio = decodeBase64Float32(data.audio_b64);
       console.log("[readaloud]   decoded audio samples=", audio.length, "words=", data.words?.length);
+      if (!firstSentenceSeen) {
+        firstSentenceSeen = true;
+        player?.setServerPhase("generating");
+      }
       // Reconcile FIRST so the wordList indices match the audio queue's
       // globalIdx counter for the words about to be enqueued.
       highlighter?.reconcileWithServerWords(data.words || []);
@@ -246,12 +249,9 @@
     } else if (event === "error") {
       player?.setError(data?.message || "Unknown server error");
     } else if (event === "done") {
-      // Tell the queue no more audio is coming. The "done" status text is
-      // written later, by onWordAdvance, once the queued audio has fully
-      // played out (queue.isFinished()). Locking the total here so the
-      // displayed time stops drifting from this moment forward.
       queue?.markEndOfStream();
       if (queue) player?.setTotalEstimate(queue.totalScheduledDuration());
+      player?.setServerPhase("generation_done");
     }
   }
 
@@ -281,6 +281,7 @@
     player = null;
     highlighter = null;
     wrappedCount = 0;
+    firstSentenceSeen = false;
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
