@@ -57,3 +57,77 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true; // async response
   }
 });
+
+// SSE proxy: the content script connects to this port and asks us to fetch the
+// TTS stream from the local server. Doing the fetch from the service worker
+// (extension origin) instead of the content script (page origin) keeps the
+// request inside our extension's host_permissions and avoids the Chrome
+// Private-Network-Access prompt that would otherwise pop up on HTTPS pages.
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "readaloud-stream") return;
+
+  const abortCtrl = new AbortController();
+  let closed = false;
+  const safePost = (msg) => {
+    if (closed) return;
+    try { port.postMessage(msg); } catch (_) { /* port disconnected */ }
+  };
+
+  port.onDisconnect.addListener(() => {
+    closed = true;
+    abortCtrl.abort();
+  });
+
+  port.onMessage.addListener(async (msg) => {
+    if (msg?.cmd !== "start") return;
+    const { url, body } = msg;
+    try {
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        body,
+        signal: abortCtrl.signal,
+      });
+      if (!resp.ok) {
+        safePost({ kind: "error", message: `Server returned HTTP ${resp.status}` });
+        return;
+      }
+
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+        let idx;
+        while ((idx = buf.indexOf("\n\n")) !== -1) {
+          const chunk = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          const ev = parseSSE(chunk);
+          if (ev) safePost({ kind: "sse", event: ev.event, data: ev.data });
+        }
+      }
+      safePost({ kind: "end" });
+    } catch (e) {
+      if (e?.name !== "AbortError") {
+        safePost({ kind: "error", message: `Server unreachable: ${String(e)}` });
+      }
+    }
+  });
+});
+
+function parseSSE(chunk) {
+  const lines = chunk.split("\n");
+  let event = "message";
+  let data = "";
+  for (const ln of lines) {
+    if (ln.startsWith("event:")) event = ln.slice(6).trim();
+    else if (ln.startsWith("data:")) data += ln.slice(5).trim();
+  }
+  try {
+    return { event, data: data ? JSON.parse(data) : null };
+  } catch {
+    return { event, data: null };
+  }
+}

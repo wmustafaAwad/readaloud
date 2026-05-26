@@ -9,7 +9,7 @@
   let highlighter = null;
   let queue = null;
   let player = null;
-  let abortCtrl = null;
+  let streamPort = null;
   let settingsCached = null;
   let wrappedCount = 0;
 
@@ -117,7 +117,9 @@
       player.setModelStatus("ready_click_play");
     }
 
-    abortCtrl = new AbortController();
+    // Delegate the SSE fetch to the background service worker so it runs in the
+    // extension's own origin. This keeps PNA happy on HTTPS pages and uses the
+    // extension's host_permissions instead of the page's.
     const url = `${settings.server_url}/tts/stream`;
     const body = JSON.stringify({
       text,
@@ -128,61 +130,17 @@
       num_initial_sentences: settings.num_initial_sentences,
     });
 
-    console.log("[readaloud] fetching SSE", url);
-    let resp;
-    try {
-      resp = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-        body,
-        signal: abortCtrl.signal,
-      });
-      console.log("[readaloud] fetch resp:", resp.status, resp.statusText, "body?", !!resp.body);
-    } catch (e) {
-      console.log("[readaloud] fetch THREW:", String(e));
-      player?.setError(
-        `Server unreachable at ${settings.server_url}: ${String(e)}`
-      );
-      return;
-    }
-    if (!resp.ok) {
-      console.log("[readaloud] fetch !ok:", resp.status);
-      player?.setError(`Server returned HTTP ${resp.status}`);
-      return;
-    }
-
-    const reader = resp.body.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      // sse-starlette uses CRLF; normalize so we can split on \n\n uniformly.
-      buf += dec.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-      let idx;
-      while ((idx = buf.indexOf("\n\n")) !== -1) {
-        const chunk = buf.slice(0, idx);
-        buf = buf.slice(idx + 2);
-        const ev = parseSSE(chunk);
-        if (!ev) continue;
-        handleEvent(ev);
+    streamPort = chrome.runtime.connect({ name: "readaloud-stream" });
+    streamPort.onMessage.addListener((msg) => {
+      if (msg?.kind === "sse") {
+        handleEvent({ event: msg.event, data: msg.data });
+      } else if (msg?.kind === "error") {
+        player?.setError(msg.message);
+      } else if (msg?.kind === "end") {
+        // Background finished forwarding; nothing more to do.
       }
-    }
-  }
-
-  function parseSSE(chunk) {
-    const lines = chunk.split("\n");
-    let event = "message";
-    let data = "";
-    for (const ln of lines) {
-      if (ln.startsWith("event:")) event = ln.slice(6).trim();
-      else if (ln.startsWith("data:")) data += ln.slice(5).trim();
-    }
-    try {
-      return { event, data: data ? JSON.parse(data) : null };
-    } catch {
-      return { event, data: null };
-    }
+    });
+    streamPort.postMessage({ cmd: "start", url, body });
   }
 
   function handleEvent({ event, data }) {
@@ -217,11 +175,11 @@
   }
 
   function cleanup() {
-    abortCtrl?.abort();
+    try { streamPort?.disconnect(); } catch (_) {}
     queue?.stop();
     player?.unmount();
     highlighter?.cleanup();
-    abortCtrl = null;
+    streamPort = null;
     queue = null;
     player = null;
     highlighter = null;
