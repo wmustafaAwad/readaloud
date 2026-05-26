@@ -94,7 +94,10 @@
 
     currentTime() {
       if (!this.ctx) return 0;
-      return Math.max(0, this.ctx.currentTime - this.startWallTime);
+      // Clamp to the end of scheduled audio so the displayed time freezes
+      // while we're buffering (queue dried up, AudioContext still ticking).
+      const effective = Math.min(this.ctx.currentTime, this.scheduledUntil);
+      return Math.max(0, effective - this.startWallTime);
     }
 
     isBuffering() {
