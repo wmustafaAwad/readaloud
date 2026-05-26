@@ -11,3 +11,8 @@ numpy
 transformers>=4.46
 accelerate
 huggingface_hub
+
+# FastAPI server (ReadAloud extension)
+fastapi
+uvicorn[standard]
+sse-starlette
