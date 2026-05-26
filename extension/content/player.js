@@ -79,11 +79,12 @@ input[type="range"] { accent-color: #4dd0e1; }
       bar.classList.toggle("top", this.opts.placement !== "below");
       bar.classList.toggle("bottom", this.opts.placement === "below");
 
-      this.root.getElementById("play").addEventListener("click", () => {
+      this._playClick = () => {
         this.playing = !this.playing;
         this.root.getElementById("play").textContent = this.playing ? "⏸" : "⏵";
         this.opts.onPlayPause?.(this.playing);
-      });
+      };
+      this.root.getElementById("play").addEventListener("click", () => this._playClick());
       this.root.getElementById("stop").addEventListener("click", () => this.opts.onStop?.());
       this.root.getElementById("speed").addEventListener("change", (e) =>
         this.opts.onSpeed?.(parseFloat(e.target.value))
@@ -132,15 +133,38 @@ input[type="range"] { accent-color: #4dd0e1; }
       const st = this.root.getElementById("status");
       st.classList.remove("error", "buffering");
       st.textContent =
-        phase === "model_loading" ? "Loading model…" :
-        phase === "model_ready"   ? "Ready" :
-        phase === "done"          ? "Done" : phase;
+        phase === "model_loading"      ? "Loading model…" :
+        phase === "model_ready"        ? "Ready" :
+        phase === "ready_click_play"   ? "Click ⏵ to start (browser autoplay block)" :
+        phase === "done"               ? "Done" : phase;
     }
     setError(msg) {
       if (!this.root) return;
       const st = this.root.getElementById("status");
       st.classList.add("error");
       st.textContent = msg;
+    }
+
+    /** Replace the default play-button handler (used to integrate AudioContext.resume). */
+    setPlayHandler(fn) {
+      this._playClick = fn;
+    }
+
+    /** Toggle and return new state. Used by external play handlers. */
+    togglePlaying() {
+      this.playing = !this.playing;
+      if (this.root) {
+        this.root.getElementById("play").textContent = this.playing ? "⏸" : "⏵";
+      }
+      return this.playing;
+    }
+
+    /** Force player into paused visual state without firing onPlayPause. */
+    setPaused(paused) {
+      this.playing = !paused;
+      if (this.root) {
+        this.root.getElementById("play").textContent = this.playing ? "⏸" : "⏵";
+      }
     }
   }
 

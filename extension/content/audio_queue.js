@@ -24,6 +24,7 @@
       if (this.ctx) return;
       this.ctx = new (window.AudioContext || window.webkitAudioContext)();
       try { await this.ctx.resume(); } catch (_) {}
+      console.log("[readaloud] AudioContext state=", this.ctx.state, "sampleRate=", this.ctx.sampleRate);
       this.gain = this.ctx.createGain();
       this.gain.gain.value = this.volume;
       this.gain.connect(this.ctx.destination);

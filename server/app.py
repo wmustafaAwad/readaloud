@@ -27,6 +27,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.middleware("http")
+async def _private_network_access(request, call_next):
+    # Chrome's PNA: HTTPS pages fetching http://127.0.0.1 require this header,
+    # otherwise the preflight fails silently and the actual request never lands.
+    response = await call_next(request)
+    response.headers["Access-Control-Allow-Private-Network"] = "true"
+    return response
+
 engine = KokoroEngine(device="mps", keep_warm_minutes=15)
 
 

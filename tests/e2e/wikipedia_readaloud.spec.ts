@@ -65,7 +65,14 @@ test("ReadAloud on Wikipedia: player appears and word highlights", async () => {
 
   const ctx = await chromium.launchPersistentContext(profile, {
     headless: false,
-    args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`],
+    args: [
+      `--disable-extensions-except=${EXT}`,
+      `--load-extension=${EXT}`,
+      "--autoplay-policy=no-user-gesture-required",
+      "--disable-features=BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessSendPreflights",
+      "--no-first-run",
+      "--no-default-browser-check",
+    ],
   });
 
   // Wait for the service worker to register.
@@ -74,16 +81,27 @@ test("ReadAloud on Wikipedia: player appears and word highlights", async () => {
   expect(sw).toBeTruthy();
 
   const page = await ctx.newPage();
+  page.on("console", (msg) => {
+    const t = msg.text();
+    if (t.includes("readaloud") || msg.type() === "error") {
+      console.log(`[page-${msg.type()}] ${t}`);
+    }
+  });
+  page.on("pageerror", (err) => console.log(`[page-error] ${err.message}`));
+
   await page.goto("https://en.wikipedia.org/wiki/Computer", {
     waitUntil: "domcontentloaded",
     timeout: 30_000,
   });
-  await page.waitForSelector("#mw-content-text p", { timeout: 15_000 });
+  await page.waitForSelector("#mw-content-text p:not(.mw-empty-elt)", {
+    state: "attached",
+    timeout: 15_000,
+  });
 
-  // Select the first paragraph and capture its text (first 25 words to keep the test fast).
+  // Select the first non-empty paragraph and capture its text (first 25 words to keep the test fast).
   const text: string = await page.evaluate(() => {
     const ps = Array.from(
-      document.querySelectorAll("#mw-content-text p")
+      document.querySelectorAll("#mw-content-text p:not(.mw-empty-elt)")
     ).filter((p) => (p as HTMLElement).innerText.trim().length > 50);
     const target = ps[0] as HTMLElement;
     if (!target) return "";
@@ -104,9 +122,18 @@ test("ReadAloud on Wikipedia: player appears and word highlights", async () => {
   });
   expect(text.length).toBeGreaterThan(20);
 
-  // Trigger read-aloud via the background's test hook.
+  // Wait for the content script to be installed (it flags readiness on <html>).
+  await page.waitForFunction(
+    () => document.documentElement.getAttribute("data-readaloud-ready") === "1",
+    null,
+    { timeout: 15_000 }
+  );
+
+  // Trigger read-aloud via a CustomEvent on `document` (shared DOM across worlds).
   await page.evaluate((t) => {
-    chrome.runtime.sendMessage({ cmd: "readaloud_test_trigger", text: t });
+    document.dispatchEvent(
+      new CustomEvent("readaloud:test-start", { detail: { text: t } })
+    );
   }, text);
 
   // Player host must appear in the DOM.

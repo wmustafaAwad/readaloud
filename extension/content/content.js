@@ -80,6 +80,22 @@
     player.mount();
     player.setModelStatus("loading");
 
+    // Wire the player's Play button to also resume the AudioContext if it's
+    // suspended by Chrome's autoplay policy. The right-click menu gesture
+    // typically doesn't carry far enough to satisfy the policy automatically.
+    player.setPlayHandler(async () => {
+      const playing = player.togglePlaying();
+      if (playing) {
+        if (queue?.ctx?.state === "suspended") {
+          await queue.ctx.resume();
+        } else {
+          queue?.resume();
+        }
+      } else {
+        queue?.pause();
+      }
+    });
+
     queue.onWordAdvance = (idx, alignment, now) => {
       highlighter?.setActive(idx);
       player?.setCurrentTime(queue.currentTime());
@@ -94,6 +110,13 @@
 
     await queue.start();
 
+    // If the AudioContext started suspended (Chrome autoplay policy), flip the
+    // player into a "click ⏵ to start" state instead of pretending we're playing.
+    if (queue.ctx?.state === "suspended") {
+      player.setPaused(true);
+      player.setModelStatus("ready_click_play");
+    }
+
     abortCtrl = new AbortController();
     const url = `${settings.server_url}/tts/stream`;
     const body = JSON.stringify({
@@ -105,6 +128,7 @@
       num_initial_sentences: settings.num_initial_sentences,
     });
 
+    console.log("[readaloud] fetching SSE", url);
     let resp;
     try {
       resp = await fetch(url, {
@@ -113,13 +137,16 @@
         body,
         signal: abortCtrl.signal,
       });
+      console.log("[readaloud] fetch resp:", resp.status, resp.statusText, "body?", !!resp.body);
     } catch (e) {
+      console.log("[readaloud] fetch THREW:", String(e));
       player?.setError(
-        `Server not running at ${settings.server_url}. Start it: python -m uvicorn server.app:app --port 8788`
+        `Server unreachable at ${settings.server_url}: ${String(e)}`
       );
       return;
     }
     if (!resp.ok) {
+      console.log("[readaloud] fetch !ok:", resp.status);
       player?.setError(`Server returned HTTP ${resp.status}`);
       return;
     }
@@ -130,7 +157,8 @@
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      buf += dec.decode(value, { stream: true });
+      // sse-starlette uses CRLF; normalize so we can split on \n\n uniformly.
+      buf += dec.decode(value, { stream: true }).replace(/\r\n/g, "\n");
       let idx;
       while ((idx = buf.indexOf("\n\n")) !== -1) {
         const chunk = buf.slice(0, idx);
@@ -158,10 +186,12 @@
   }
 
   function handleEvent({ event, data }) {
+    console.log("[readaloud] SSE event:", event, data?.idx ?? data?.phase ?? "");
     if (event === "status") {
       player?.setModelStatus(data.phase);
     } else if (event === "sentence") {
       const audio = decodeBase64Float32(data.audio_b64);
+      console.log("[readaloud]   decoded audio samples=", audio.length, "words=", data.words?.length);
       queue?.enqueueSentence(audio, data.sample_rate, data.words, data.idx);
     } else if (event === "error") {
       player?.setError(data?.message || "Unknown server error");
@@ -209,5 +239,30 @@
       sendResponse({ ok: true });
       return true;
     }
+  });
+
+  // Playwright test hook: dispatched as a DOM CustomEvent from the page context.
+  // Use `document` (shared across worlds) — `window` is per-world isolated.
+  // Mark readiness so the test can wait before dispatching.
+  document.documentElement.setAttribute("data-readaloud-ready", "1");
+
+  document.addEventListener("readaloud:test-start", async (ev) => {
+    const detail = /** @type {any} */ (ev).detail || {};
+    // Load settings from chrome.storage; merge any overrides from the event.
+    const stored = await chrome.storage.local.get(["readaloud_settings"]);
+    const defaults = {
+      word_highlight: { enabled: true, color: "#fff176", opacity: 0.8 },
+      full_highlight: { enabled: false, color: "#b3e5fc", opacity: 0.25 },
+      keep_warm_minutes: 15,
+      player_location: "up",
+      num_initial_sentences: 3,
+      voice: "af_heart",
+      model: "kokoro",
+      sentence_delimiter: ".",
+      max_sentence_word_count: 50,
+      server_url: "http://127.0.0.1:8788",
+    };
+    const settings = { ...defaults, ...(stored.readaloud_settings || {}), ...(detail.settings || {}) };
+    start({ text: detail.text, settings }).catch((err) => console.error("readaloud test trigger failed", err));
   });
 })();
