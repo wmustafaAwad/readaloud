@@ -9,6 +9,11 @@ export const DEFAULTS = {
   sentence_delimiter: ".",
   max_sentence_word_count: 50,
   server_url: "http://127.0.0.1:8788",
+  // Runtime playback preferences. Persisted across reads — whenever the user
+  // adjusts the speed dropdown or volume slider in the player, content.js
+  // writes the new value here so the next read starts with the same settings.
+  playback_speed: 1.0,
+  playback_volume: 1.0,
 };
 
 export async function loadSettings() {

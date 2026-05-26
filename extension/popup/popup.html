@@ -3,17 +3,33 @@
 <head>
   <meta charset="utf-8" />
   <style>
-    body { font: 13px/1.5 -apple-system, sans-serif; padding: 10px 14px; min-width: 220px; }
+    body { font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+           padding: 12px 14px; min-width: 240px; color: #222; }
+    .title { font-weight: 600; margin-bottom: 6px; }
+    .hint  { color: #888; font-size: 12px; margin-bottom: 10px; }
+    button.action {
+      display: block; width: 100%; text-align: left;
+      padding: 8px 10px; margin-bottom: 6px;
+      border: 1px solid #ddd; background: #fff; border-radius: 6px;
+      cursor: pointer; font: inherit;
+    }
+    button.action:hover { background: #f5f5f5; }
+    button.action.primary { border-color: #1976d2; color: #1976d2; }
+    button.action.primary:hover { background: #e3f2fd; }
+    .err { color: #c62828; font-size: 12px; margin-top: 4px; }
     a { color: #1976d2; text-decoration: none; }
     a:hover { text-decoration: underline; }
-    .title { font-weight: 600; margin-bottom: 6px; }
-    .hint  { color: #888; font-size: 12px; }
+    hr { border: none; border-top: 1px solid #eee; margin: 10px 0; }
   </style>
 </head>
 <body>
   <div class="title">ReadAloud</div>
-  <div class="hint">Right-click selected text → ReadAloud → Read aloud.</div>
-  <p><a href="#" id="open-options">Open settings</a></p>
+  <div class="hint">Select text on the page, then:</div>
+  <button class="action primary" id="read">Read aloud</button>
+  <button class="action" id="custom-read">Custom read aloud…</button>
+  <div class="err" id="err" hidden></div>
+  <hr />
+  <a href="#" id="open-options">Settings</a>
   <script src="popup.js"></script>
 </body>
 </html>

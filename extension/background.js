@@ -71,8 +71,8 @@ async function sendStartToTab(tabId, text, settings) {
   }
 }
 
-// Test hook (Playwright): trigger read-aloud without the OS context menu.
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // Test hook (Playwright).
   if (msg?.cmd === "readaloud_test_trigger" && sender.tab?.id) {
     loadSettings().then((settings) => {
       chrome.tabs.sendMessage(sender.tab.id, {
@@ -83,7 +83,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       });
       sendResponse({ ok: true });
     });
-    return true; // async response
+    return true;
+  }
+
+  // Toolbar popup → start a read, OR open the custom-settings page with the
+  // selected text stashed. Mirrors the right-click context-menu flow.
+  if (msg?.cmd === "popup_start_read" && msg.tabId) {
+    (async () => {
+      if (msg.custom) {
+        await chrome.storage.session.set({
+          readaloud_pending: { text: msg.text, tabId: msg.tabId, ts: Date.now() },
+        });
+        await chrome.runtime.openOptionsPage();
+      } else {
+        const settings = await loadSettings();
+        await sendStartToTab(msg.tabId, msg.text, settings);
+      }
+      sendResponse({ ok: true });
+    })();
+    return true;
   }
 });
 

@@ -129,12 +129,20 @@
     // Mount the player FIRST so the user always sees feedback, even if the
     // selection range can't be located or the server is unreachable.
     queue = new NS.AudioQueue();
+    // Apply persisted runtime preferences before the first audio loads.
+    const initialSpeed  = Number(settings.playback_speed)  || 1.0;
+    const initialVolume = Number(settings.playback_volume) || 1.0;
+    queue.setSpeed(initialSpeed);
+    queue.setVolume(initialVolume);
+
     player = new NS.Player({
       placement: settings.player_location,
+      initialSpeed,
+      initialVolume,
       onPlayPause: (playing) => (playing ? queue?.resume() : queue?.pause()),
       onStop: () => cleanup(),
-      onSpeed: (r) => queue?.setSpeed(r),
-      onVolume: (v) => queue?.setVolume(v),
+      onSpeed:  (r) => { queue?.setSpeed(r);  persistSetting("playback_speed", r); },
+      onVolume: (v) => { queue?.setVolume(v); persistVolume(v); },
       onPrev:    () => queue?.prevSentence(),
       onNext:    () => queue?.nextSentence(),
       onRestart: () => {
@@ -269,6 +277,30 @@
       ((wordsLeft / baseline) * 60) / 2 +
       ((wordsLeft / Math.max(1, observedWpm)) * 60) / 2
     );
+  }
+
+  // ── Settings persistence ──────────────────────────────────────────────
+  // Writes a single field into chrome.storage.local under readaloud_settings,
+  // merged with the existing record. Used to remember the user's preferred
+  // speed and volume across reads.
+  async function persistSetting(key, value) {
+    try {
+      const stored = await chrome.storage.local.get(["readaloud_settings"]);
+      const current = stored.readaloud_settings || {};
+      await chrome.storage.local.set({
+        readaloud_settings: { ...current, [key]: value },
+      });
+    } catch (e) {
+      console.warn("readaloud: persistSetting failed", e);
+    }
+  }
+
+  // Volume input fires very frequently (input event on a range slider).
+  // Debounce writes so we don't thrash chrome.storage.
+  let _persistVolumeTimer = null;
+  function persistVolume(v) {
+    clearTimeout(_persistVolumeTimer);
+    _persistVolumeTimer = setTimeout(() => persistSetting("playback_volume", v), 250);
   }
 
   function cleanup() {

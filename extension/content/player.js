@@ -92,6 +92,25 @@ input[type="range"] { accent-color: #4dd0e1; }
       bar.classList.toggle("top", this.opts.placement !== "below");
       bar.classList.toggle("bottom", this.opts.placement === "below");
 
+      // Reflect persisted speed/volume in the UI so the dropdown and slider
+      // match what the audio queue is doing.
+      if (this.opts.initialSpeed != null) {
+        const sel = this.root.getElementById("speed");
+        const target = String(this.opts.initialSpeed);
+        // The dropdown only has fixed-step options; pick the closest.
+        let best = sel.options[0];
+        let bestDiff = Infinity;
+        for (const opt of sel.options) {
+          const d = Math.abs(parseFloat(opt.value) - this.opts.initialSpeed);
+          if (d < bestDiff) { best = opt; bestDiff = d; }
+        }
+        sel.value = best.value;
+      }
+      if (this.opts.initialVolume != null) {
+        const vol = this.root.getElementById("vol");
+        vol.value = String(this.opts.initialVolume);
+      }
+
       this._playClick = () => {
         this.playing = !this.playing;
         this.root.getElementById("play").textContent = this.playing ? "⏸" : "⏵";
