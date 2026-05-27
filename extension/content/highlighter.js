@@ -64,25 +64,24 @@
       return this._wrapAsSpans(range);
     }
 
+    /** Append another selection's words to the existing wordList, continuing
+     *  the globalIdx numbering. Used by "Append ReadAloud". Identical to a
+     *  second wrapRange() call — the wrap methods seed globalIdx from the
+     *  current wordList length, so numbering stays contiguous. Returns the
+     *  number of words appended. */
+    appendRange(range) {
+      const before = this.wordList.length;
+      this.wrapRange(range);
+      return this.wordList.length - before;
+    }
+
     _wrapAsCssHighlights(range) {
       this.mode = "css-highlight";
       this._installCssHighlightStyles();
 
-      const walker = document.createTreeWalker(
-        range.commonAncestorContainer,
-        NodeFilter.SHOW_TEXT,
-        {
-          acceptNode: (n) =>
-            range.intersectsNode(n)
-              ? NodeFilter.FILTER_ACCEPT
-              : NodeFilter.FILTER_REJECT,
-        }
-      );
-      const textNodes = [];
-      let node;
-      while ((node = walker.nextNode())) textNodes.push(node);
+      const textNodes = collectTextNodes(range);
 
-      let globalIdx = 0;
+      let globalIdx = this.wordList.length; // continue numbering for appends
       for (const tn of textNodes) {
         const start = tn === range.startContainer ? range.startOffset : 0;
         const end = tn === range.endContainer ? range.endOffset : tn.data.length;
@@ -164,22 +163,9 @@
 
     _wrapAsSpans(range) {
       this.mode = "span";
-      const walker = document.createTreeWalker(
-        range.commonAncestorContainer,
-        NodeFilter.SHOW_TEXT,
-        {
-          acceptNode: (n) =>
-            range.intersectsNode(n)
-              ? NodeFilter.FILTER_ACCEPT
-              : NodeFilter.FILTER_REJECT,
-        }
-      );
+      const textNodes = collectTextNodes(range);
 
-      const textNodes = [];
-      let node;
-      while ((node = walker.nextNode())) textNodes.push(node);
-
-      let globalIdx = 0;
+      let globalIdx = this.wordList.length; // continue numbering for appends
       for (const tn of textNodes) {
         const start = tn === range.startContainer ? range.startOffset : 0;
         const end =
@@ -367,6 +353,26 @@
       this._reconcileCursor = 0;
       this.mode = null;
     }
+  }
+
+  /** Collect the text nodes a range intersects. Roots the TreeWalker at the
+   *  common ancestor's PARENT when that ancestor is itself a text node — a
+   *  TreeWalker never yields its own root, so a range fully inside one text
+   *  node (a plain paragraph with no child elements) would otherwise yield no
+   *  nodes and wrap zero words. */
+  function collectTextNodes(range) {
+    const cac = range.commonAncestorContainer;
+    if (cac.nodeType === Node.TEXT_NODE) {
+      return [cac];
+    }
+    const walker = document.createTreeWalker(cac, NodeFilter.SHOW_TEXT, {
+      acceptNode: (n) =>
+        range.intersectsNode(n) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT,
+    });
+    const out = [];
+    let node;
+    while ((node = walker.nextNode())) out.push(node);
+    return out;
   }
 
   function cssHighlightSupported() {

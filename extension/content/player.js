@@ -49,6 +49,7 @@ input[type="range"] { accent-color: #4dd0e1; }
   <button id="next" title="Next sentence">⏭</button>
   <button id="restart" title="Restart from beginning">⟲</button>
   <button id="stop" title="Stop">⏹</button>
+  <button id="download" title="Download MP3">⬇</button>
   <select id="speed" title="Speed">
     <option value="1">1×</option>
     <option value="1.25">1.25×</option>
@@ -127,6 +128,7 @@ input[type="range"] { accent-color: #4dd0e1; }
       this.root.getElementById("prev").addEventListener("click", () => this.opts.onPrev?.());
       this.root.getElementById("next").addEventListener("click", () => this.opts.onNext?.());
       this.root.getElementById("restart").addEventListener("click", () => this.opts.onRestart?.());
+      this.root.getElementById("download").addEventListener("click", () => this.opts.onDownload?.());
     }
 
     unmount() {

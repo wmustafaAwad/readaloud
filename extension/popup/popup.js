@@ -14,25 +14,23 @@ import { DEFAULTS } from "../defaults.js";
 const CONTENT_FILES = [
   "content/highlighter.js",
   "content/audio_queue.js",
+  "content/mp3.js",
   "content/player.js",
   "content/content.js",
 ];
 const STYLES_FILE = "content/styles.css";
 
-const errEl  = document.getElementById("err");
+const errEl     = document.getElementById("err");
 const readBtn   = document.getElementById("read");
+const appendBtn = document.getElementById("append");
 const customBtn = document.getElementById("custom-read");
 
 function showError(msg) { errEl.hidden = false; errEl.textContent = msg; }
 function clearError() { errEl.hidden = true; errEl.textContent = ""; }
-function setBusy(busy, label) {
+function setBusy(busy) {
   readBtn.disabled = busy;
+  appendBtn.disabled = busy;
   customBtn.disabled = busy;
-  if (busy && label) { readBtn.textContent = label; }
-  if (!busy) {
-    readBtn.textContent = "Read aloud";
-    customBtn.textContent = "Custom read aloud…";
-  }
 }
 
 async function activeTabId() {
@@ -74,8 +72,8 @@ async function ensureInjected(tabId) {
   await new Promise((r) => setTimeout(r, 60));
 }
 
-async function sendStart(tabId, text, settings, custom) {
-  const payload = { cmd: "start", text, settings, custom };
+async function sendCmd(tabId, cmd, text, settings) {
+  const payload = { cmd, text, settings, custom: false };
   try {
     await chrome.tabs.sendMessage(tabId, payload);
     return;
@@ -86,9 +84,9 @@ async function sendStart(tabId, text, settings, custom) {
   await chrome.tabs.sendMessage(tabId, payload);
 }
 
-readBtn.addEventListener("click", async () => {
+async function dispatchRead(cmd) {
   clearError();
-  setBusy(true, "Working…");
+  setBusy(true);
   try {
     const tabId = await activeTabId();
     if (!tabId) { showError("No active tab."); return; }
@@ -98,19 +96,22 @@ readBtn.addEventListener("click", async () => {
       return;
     }
     const settings = await loadSettings();
-    await sendStart(tabId, text, settings, /* custom */ false);
+    await sendCmd(tabId, cmd, text, settings);
     window.close();
   } catch (e) {
-    console.error("readaloud popup: read failed", e);
-    showError("Could not start the read: " + (e?.message || e));
+    console.error("readaloud popup: " + cmd + " failed", e);
+    showError("Could not " + (cmd === "append" ? "append" : "start") + " the read: " + (e?.message || e));
   } finally {
     setBusy(false);
   }
-});
+}
+
+readBtn.addEventListener("click", () => dispatchRead("start"));
+appendBtn.addEventListener("click", () => dispatchRead("append"));
 
 customBtn.addEventListener("click", async () => {
   clearError();
-  setBusy(true, "Working…");
+  setBusy(true);
   try {
     const tabId = await activeTabId();
     if (!tabId) { showError("No active tab."); return; }

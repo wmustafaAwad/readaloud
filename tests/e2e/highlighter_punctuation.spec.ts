@@ -65,6 +65,39 @@ test("Highlighter: punctuation tokens are not counted as words (no index drift)"
   await browser.close();
 });
 
+test("Highlighter: a range INSIDE a single text node still wraps words", async () => {
+  // Regression: when the selection's commonAncestorContainer is a text node
+  // (a plain paragraph with no child elements — common on X, Wikipedia body
+  // paragraphs, etc.), a TreeWalker rooted at it yields nothing and we'd wrap
+  // ZERO words. collectTextNodes must handle the text-node case directly.
+  const browser = await chromium.launch({ headless: false });
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  await page.setContent(`<html><body><p id="target">alpha beta gamma delta</p></body></html>`);
+  await page.addScriptTag({ path: HIGHLIGHTER_JS });
+
+  const result = await page.evaluate(() => {
+    const h = new window.__ReadAloud.Highlighter();
+    h.setStyles({ enabled: false }, { enabled: true, color: "#fff176", opacity: 0.8 });
+    const tn = document.getElementById("target")!.firstChild as Text; // the lone text node
+    const range = document.createRange();
+    // Range fully inside the text node → commonAncestorContainer is the text node.
+    range.setStart(tn, 0);
+    range.setEnd(tn, tn.data.length);
+    const wrapped = h.wrapRange(range);
+    return {
+      cacIsText: range.commonAncestorContainer.nodeType === Node.TEXT_NODE,
+      wrapped,
+      texts: h.wordList.map((w: any) => w.range.toString()),
+    };
+  });
+
+  expect(result.cacIsText).toBe(true);          // confirms we're exercising the text-node path
+  expect(result.wrapped).toBe(4);
+  expect(result.texts).toEqual(["alpha", "beta", "gamma", "delta"]);
+  await browser.close();
+});
+
 test("Highlighter: standalone bracket as its own text node is not a word either", async () => {
   const browser = await chromium.launch({ headless: false });
   const ctx = await browser.newContext();

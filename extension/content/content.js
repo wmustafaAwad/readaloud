@@ -9,7 +9,8 @@
   let highlighter = null;
   let queue = null;
   let player = null;
-  let streamPort = null;
+  const streamPorts = new Set(); // all live SSE ports (supports concurrent append streams)
+  let activeStreams = 0;         // number of streams still generating
   let settingsCached = null;
   let wrappedCount = 0;
   let lastStartArgs = null; // for restart
@@ -172,6 +173,7 @@
         const args = lastStartArgs;
         if (args) start(args).catch((e) => console.error("readaloud restart failed", e));
       },
+      onDownload: () => downloadMp3(),
     });
     player.mount();
     player.setServerPhase("loading_model");
@@ -234,8 +236,11 @@
     // Delegate the SSE fetch to the background service worker so it runs in the
     // extension's own origin. This keeps PNA happy on HTTPS pages and uses the
     // extension's host_permissions instead of the page's.
-    const url = `${settings.server_url}/tts/stream`;
-    const body = JSON.stringify({
+    openStream(`${settings.server_url}/tts/stream`, buildBody(text, settings));
+  }
+
+  function buildBody(text, settings) {
+    return JSON.stringify({
       text,
       voice: settings.voice,
       model: settings.model,
@@ -243,8 +248,69 @@
       max_sentence_word_count: settings.max_sentence_word_count,
       num_initial_sentences: settings.num_initial_sentences,
     });
+  }
 
-    openStream(url, body);
+  /** "Append ReadAloud": add the newly selected text to the active read on this
+   *  tab — continuing media position, word indices, highlighting and player
+   *  state. If nothing is playing yet, behaves exactly like start(). */
+  async function append({ text, settings }) {
+    if (!queue || !player) {
+      return start({ text, settings });
+    }
+    stashSelection();
+    const range = captureSelectionRange(text);
+    if (!range) {
+      player.setError("Lost track of the selection. Re-select the text and try again.");
+      return;
+    }
+    // Continue the highlighter's wordList numbering for the new block.
+    wrappedCount += highlighter.appendRange(range);
+    // Re-open the queue (clears endOfStream; arms auto-resume) and show the new
+    // block's generation lifecycle.
+    firstSentenceSeen = false;
+    queue.reopenForAppend();
+    player.setServerPhase("generating");
+    player.setPlaybackPhase(queue.playbackPhase());
+    openStream(`${settings.server_url}/tts/stream`, buildBody(text, settings));
+  }
+
+  async function downloadMp3() {
+    if (!queue || !queue.hasMedia()) return;
+    try {
+      await ensureLameLoaded();
+      const { samples, sampleRate } = queue.getAllSamples();
+      const mp3 = NS.encodeMp3(samples, sampleRate);
+      const blob = new Blob([mp3], { type: "audio/mpeg" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `readaloud-${Date.now()}.mp3`;
+      document.documentElement.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (e) {
+      console.error("readaloud download failed", e);
+      player?.setError("Download failed: " + (e?.message || e));
+    }
+  }
+
+  // The lamejs MP3 encoder is heavy (~150 KB), so we don't ship it in every
+  // page's content scripts — the background injects it into this tab on first
+  // download. It lands in our isolated world, so `lamejs` becomes visible here.
+  function ensureLameLoaded() {
+    if (typeof lamejs !== "undefined" && lamejs.Mp3Encoder) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      chrome.runtime.sendMessage({ cmd: "inject_lame" }, (resp) => {
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
+        } else if (resp && resp.ok) {
+          resolve();
+        } else {
+          reject(new Error((resp && resp.error) || "lamejs injection failed"));
+        }
+      });
+    });
   }
 
   // Robust SSE-port open with ack-based retry. MV3 terminates the background
@@ -253,53 +319,80 @@
   // symptom is a player stuck on "loading model" until the page is refreshed.
   // We retry the connection if neither an ack nor any event arrives quickly.
   const MAX_STREAM_ATTEMPTS = 4;
-  let _streamAttempt = 0;
-  let _ackTimer = null;
 
+  // Each call opens an independent SSE stream (its own port + ack-retry). We
+  // track active streams in a set so an "Append ReadAloud" can run a second
+  // stream concurrently with the first without tearing it down — end-of-stream
+  // is only declared once the LAST active stream has finished.
   function openStream(url, body) {
-    _streamAttempt += 1;
-    try { streamPort?.disconnect(); } catch (_) {}
+    activeStreams += 1;
+    let finished = false;
+    let attempt = 0;
+    let port = null;
 
-    let acked = false;
-    let gotEvent = false;
-    const port = chrome.runtime.connect({ name: "readaloud-stream" });
-    streamPort = port;
-
-    const retry = () => {
-      if (streamPort !== port) return;            // superseded by a newer open
-      if (acked || gotEvent) return;              // connection is healthy
-      if (_streamAttempt >= MAX_STREAM_ATTEMPTS) {
-        player?.setError("Could not reach the background service. Try again.");
-        return;
+    const finishStream = () => {
+      if (finished) return;
+      finished = true;
+      if (port) streamPorts.delete(port);
+      activeStreams = Math.max(0, activeStreams - 1);
+      if (activeStreams === 0) {
+        queue?.markEndOfStream();
+        if (queue) player?.setTotalEstimate(queue.totalScheduledDuration());
+        player?.setServerPhase("generation_done");
       }
-      try { port.disconnect(); } catch (_) {}
-      openStream(url, body);
     };
 
-    port.onMessage.addListener((msg) => {
-      if (msg?.kind === "ack") {
-        acked = true;
-        clearTimeout(_ackTimer);
-        return;
-      }
-      gotEvent = true;
-      clearTimeout(_ackTimer);
-      if (msg?.kind === "sse") handleEvent({ event: msg.event, data: msg.data });
-      else if (msg?.kind === "error") player?.setError(msg.message);
-      else if (msg?.kind === "end") { /* background finished forwarding */ }
-    });
+    const connect = () => {
+      attempt += 1;
+      let acked = false;
+      let gotEvent = false;
+      let ackTimer = null;
 
-    port.onDisconnect.addListener(() => {
-      // SW died before we heard anything — reconnect.
-      if (!acked && !gotEvent) retry();
-    });
+      port = chrome.runtime.connect({ name: "readaloud-stream" });
+      streamPorts.add(port);
 
-    port.postMessage({ cmd: "start", url, body });
+      port.onMessage.addListener((msg) => {
+        if (msg?.kind === "ack") { acked = true; clearTimeout(ackTimer); return; }
+        gotEvent = true;
+        clearTimeout(ackTimer);
+        if (msg?.kind === "sse") {
+          if (msg.event === "done") finishStream();
+          else handleEvent({ event: msg.event, data: msg.data });
+        } else if (msg?.kind === "error") {
+          player?.setError(msg.message);
+          finishStream();
+        } else if (msg?.kind === "end") {
+          finishStream();
+        }
+      });
 
-    // No ack and no events within the window → the start message was likely
-    // dropped against a waking SW. Reconnect.
-    clearTimeout(_ackTimer);
-    _ackTimer = setTimeout(retry, 2500);
+      port.onDisconnect.addListener(() => {
+        const thisPort = port;
+        if (!acked && !gotEvent && attempt < MAX_STREAM_ATTEMPTS) {
+          streamPorts.delete(thisPort);
+          connect(); // SW died before first contact — reconnect.
+        } else {
+          finishStream();
+        }
+      });
+
+      port.postMessage({ cmd: "start", url, body });
+
+      clearTimeout(ackTimer);
+      ackTimer = setTimeout(() => {
+        if (acked || gotEvent) return;
+        if (attempt < MAX_STREAM_ATTEMPTS) {
+          try { port.disconnect(); } catch (_) {}
+          streamPorts.delete(port);
+          connect();
+        } else {
+          player?.setError("Could not reach the background service. Try again.");
+          finishStream();
+        }
+      }, 2500);
+    };
+
+    connect();
   }
 
   let firstSentenceSeen = false;
@@ -307,25 +400,23 @@
   function handleEvent({ event, data }) {
     console.log("[readaloud] SSE event:", event, data?.idx ?? data?.phase ?? "");
     if (event === "status") {
-      if (data.phase === "model_loading") player?.setServerPhase("loading_model");
-      else if (data.phase === "model_ready") player?.setServerPhase("ready");
+      // Only drive loading/ready before the first sentence of the CURRENT
+      // block; mid-thread appends keep the phase on "generating".
+      if (!firstSentenceSeen) {
+        if (data.phase === "model_loading") player?.setServerPhase("loading_model");
+        else if (data.phase === "model_ready") player?.setServerPhase("ready");
+      }
     } else if (event === "sentence") {
       const audio = decodeBase64Float32(data.audio_b64);
       console.log("[readaloud]   decoded audio samples=", audio.length, "words=", data.words?.length);
-      if (!firstSentenceSeen) {
-        firstSentenceSeen = true;
-        player?.setServerPhase("generating");
-      }
+      firstSentenceSeen = true;
+      player?.setServerPhase("generating");
       // Reconcile FIRST so the wordList indices match the audio queue's
       // globalIdx counter for the words about to be enqueued.
       highlighter?.reconcileWithServerWords(data.words || []);
       queue?.enqueueSentence(audio, data.sample_rate, data.words, data.idx);
     } else if (event === "error") {
       player?.setError(data?.message || "Unknown server error");
-    } else if (event === "done") {
-      queue?.markEndOfStream();
-      if (queue) player?.setTotalEstimate(queue.totalScheduledDuration());
-      player?.setServerPhase("generation_done");
     }
   }
 
@@ -370,23 +461,29 @@
   }
 
   function cleanup() {
-    clearTimeout(_ackTimer);
-    try { streamPort?.disconnect(); } catch (_) {}
+    for (const p of streamPorts) {
+      try { p.disconnect(); } catch (_) {}
+    }
+    streamPorts.clear();
+    activeStreams = 0;
     queue?.stop();
     player?.unmount();
     highlighter?.cleanup();
-    streamPort = null;
     queue = null;
     player = null;
     highlighter = null;
     wrappedCount = 0;
     firstSentenceSeen = false;
-    _streamAttempt = 0;
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.cmd === "start") {
       start(msg).catch((err) => console.error("readaloud start failed", err));
+      sendResponse({ ok: true });
+      return true;
+    }
+    if (msg?.cmd === "append") {
+      append(msg).catch((err) => console.error("readaloud append failed", err));
       sendResponse({ ok: true });
       return true;
     }
@@ -419,6 +516,12 @@
       server_url: "http://127.0.0.1:8788",
     };
     const settings = { ...defaults, ...(stored.readaloud_settings || {}), ...(detail.settings || {}) };
-    start({ text: detail.text, settings }).catch((err) => console.error("readaloud test trigger failed", err));
+    const fn = detail.append ? append : start;
+    fn({ text: detail.text, settings }).catch((err) => console.error("readaloud test trigger failed", err));
+  });
+
+  // Test hook for the Download action.
+  document.addEventListener("readaloud:test-download", () => {
+    downloadMp3().catch((err) => console.error("readaloud test download failed", err));
   });
 })();

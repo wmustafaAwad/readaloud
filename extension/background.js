@@ -4,7 +4,16 @@ import { loadSettings } from "./defaults.js";
 
 const MENU_PARENT = "readaloud_parent";
 const MENU_READ = "readaloud_read";
+const MENU_APPEND = "readaloud_append";
 const MENU_CUSTOM = "readaloud_custom";
+
+const CONTENT_FILES = [
+  "content/highlighter.js",
+  "content/audio_queue.js",
+  "content/mp3.js",
+  "content/player.js",
+  "content/content.js",
+];
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({
@@ -16,6 +25,12 @@ chrome.runtime.onInstalled.addListener(() => {
     id: MENU_READ,
     parentId: MENU_PARENT,
     title: "Read aloud",
+    contexts: ["selection"],
+  });
+  chrome.contextMenus.create({
+    id: MENU_APPEND,
+    parentId: MENU_PARENT,
+    title: "Append read aloud",
     contexts: ["selection"],
   });
   chrome.contextMenus.create({
@@ -38,13 +53,15 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     return;
   }
 
+  const cmd = info.menuItemId === MENU_APPEND ? "append" : "start";
   const settings = await loadSettings();
-  await sendStartToTab(tab.id, info.selectionText, settings);
+  await sendCmdToTab(tab.id, cmd, info.selectionText, settings);
 });
 
-/** Send the start message, auto-injecting content scripts if the tab doesn't have them yet. */
-async function sendStartToTab(tabId, text, settings) {
-  const payload = { cmd: "start", text, settings, custom: false };
+/** Send a start/append command, auto-injecting content scripts if the tab
+ *  doesn't have them yet. */
+async function sendCmdToTab(tabId, cmd, text, settings) {
+  const payload = { cmd, text, settings, custom: false };
   try {
     await chrome.tabs.sendMessage(tabId, payload);
     return;
@@ -54,15 +71,7 @@ async function sendStartToTab(tabId, text, settings) {
   }
   try {
     await chrome.scripting.insertCSS({ target: { tabId }, files: ["content/styles.css"] });
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      files: [
-        "content/highlighter.js",
-        "content/audio_queue.js",
-        "content/player.js",
-        "content/content.js",
-      ],
-    });
+    await chrome.scripting.executeScript({ target: { tabId }, files: CONTENT_FILES });
     // Give the listener a tick to register before we send the message.
     await new Promise((r) => setTimeout(r, 50));
     await chrome.tabs.sendMessage(tabId, payload);
@@ -86,6 +95,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  // Lazily inject the vendored lamejs MP3 encoder into the requesting tab.
+  // Kept out of the always-injected content scripts (it's ~150 KB) and loaded
+  // only when the user first clicks Download.
+  if (msg?.cmd === "inject_lame" && sender.tab?.id) {
+    chrome.scripting
+      .executeScript({ target: { tabId: sender.tab.id }, files: ["vendor/lame.min.js"] })
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, error: String(e) }));
+    return true;
+  }
 });
 
 // SSE proxy: the content script connects to this port and asks us to fetch the

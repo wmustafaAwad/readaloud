@@ -111,11 +111,22 @@
         return entry;
       });
 
-      this._buffers.push({ url, duration, words: stored, sentenceIdx });
+      // Retain raw PCM (+ rate) so Download can concatenate and MP3-encode the
+      // whole media later. The WAV blob URL is still what <audio> plays.
+      this._buffers.push({ url, duration, words: stored, sentenceIdx, samples: float32Audio, sampleRate });
 
-      // First sentence ever enqueued — kick off playback.
       if (this._currentBufferIdx < 0 && this._started) {
+        // First sentence ever enqueued — kick off playback.
         this._loadBuffer(0);
+      } else if (
+        this._started &&
+        this._audio &&
+        this._audio.ended &&
+        this._currentBufferIdx === this._buffers.length - 2
+      ) {
+        // Append-after-finish: we'd played everything and stopped at the tail;
+        // a freshly appended buffer should resume playback into it.
+        this._loadBuffer(this._buffers.length - 1);
       }
     }
 
@@ -200,6 +211,35 @@
     }
 
     markEndOfStream() { this.endOfStream = true; }
+
+    /** Re-open the queue for an appended block: clear the end-of-stream flag so
+     *  the buffering/finished logic resumes. The actual auto-resume into the
+     *  next buffer happens in enqueueSentence (append-after-finish branch). */
+    reopenForAppend() {
+      this.endOfStream = false;
+    }
+
+    /** Concatenate all retained PCM (in buffer order) for download. Returns
+     *  { samples: Float32Array, sampleRate }. Assumes a single sample rate
+     *  (Kokoro is always 24 kHz); uses the first buffer's rate. */
+    getAllSamples() {
+      if (this._buffers.length === 0) return { samples: new Float32Array(0), sampleRate: 24000 };
+      const sampleRate = this._buffers[0].sampleRate || 24000;
+      let total = 0;
+      for (const b of this._buffers) total += b.samples ? b.samples.length : 0;
+      const out = new Float32Array(total);
+      let off = 0;
+      for (const b of this._buffers) {
+        if (!b.samples) continue;
+        out.set(b.samples, off);
+        off += b.samples.length;
+      }
+      return { samples: out, sampleRate };
+    }
+
+    hasMedia() {
+      return this._buffers.length > 0;
+    }
 
     /** Position in media-seconds (rate-independent), measured across the
      *  whole read. */
