@@ -49,8 +49,12 @@ test("contentEditable: wrapRange does not mutate the document", async () => {
       raSpansAnywhere: document.querySelectorAll(".ra-word").length,
       // CSS.highlights registry got our Highlight.
       hasActiveHighlight: !!(CSS.highlights && CSS.highlights.get("ra-active-word")),
-      // The injected <style> targets ::highlight(ra-active-word).
-      styleInjected: !!document.querySelector("style[data-readaloud='1']"),
+      // The ::highlight() rules are installed via an adopted constructable
+      // stylesheet (preferred) or a fallback <style> element.
+      styleInstalled:
+        document.adoptedStyleSheets.some((s) =>
+          Array.from(s.cssRules).some((r) => r.cssText.includes("highlight(ra-active-word)"))
+        ) || !!document.querySelector("style[data-readaloud='1']"),
     };
   });
 
@@ -60,7 +64,7 @@ test("contentEditable: wrapRange does not mutate the document", async () => {
   expect(result.textUnchanged).toBe(true);
   expect(result.raSpansAnywhere).toBe(0);
   expect(result.hasActiveHighlight).toBe(true);
-  expect(result.styleInjected).toBe(true);
+  expect(result.styleInstalled).toBe(true);
 
   await browser.close();
 });
@@ -122,13 +126,18 @@ test("contentEditable: cleanup unregisters highlights and removes injected style
     const target = document.getElementById("target")!;
     const range = document.createRange();
     range.selectNodeContents(target);
+    const hasHighlightStyle = () =>
+      document.adoptedStyleSheets.some((s) =>
+        Array.from(s.cssRules).some((r) => r.cssText.includes("highlight(ra-active-word)"))
+      ) || !!document.querySelector("style[data-readaloud='1']");
+
     h.wrapRange(range);
     h.setActive(1);
     const had = !!CSS.highlights.get("ra-active-word");
-    const styleBefore = !!document.querySelector("style[data-readaloud='1']");
+    const styleBefore = hasHighlightStyle();
     h.cleanup();
     const has = !!CSS.highlights.get("ra-active-word");
-    const styleAfter = !!document.querySelector("style[data-readaloud='1']");
+    const styleAfter = hasHighlightStyle();
     return { had, has, styleBefore, styleAfter, mode: h.mode };
   });
 

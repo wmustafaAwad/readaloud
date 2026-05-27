@@ -25,7 +25,8 @@
       this._reconcileCursor = 0;
       this._cssActiveHL = null;  // browser Highlight for the active word
       this._cssFullHL = null;    // browser Highlight for the full selection
-      this._cssStyleEl = null;   // injected <style> for ::highlight() rules
+      this._cssStyleEl = null;   // fallback injected <style> for ::highlight()
+      this._cssSheet = null;     // constructable stylesheet (preferred)
     }
 
     setStyles(full, word) {
@@ -122,7 +123,7 @@
         this._cssFullHL = new Highlight();
         CSS.highlights.set(HL_FULL, this._cssFullHL);
       }
-      if (!this._cssStyleEl) {
+      if (!this._cssSheet && !this._cssStyleEl) {
         const word = this.wordHighlightStyle;
         const full = this.fullHighlightStyle;
         const wordBg = word?.enabled
@@ -131,14 +132,33 @@
         const fullBg = full?.enabled
           ? hexWithAlpha(full.color, full.opacity)
           : "transparent";
-        this._cssStyleEl = document.createElement("style");
-        this._cssStyleEl.dataset.readaloud = "1";
         // CSS Custom Highlight API only supports background-color, color,
         // text-decoration, text-shadow — no border-radius, no padding.
-        this._cssStyleEl.textContent =
+        const cssText =
           "::highlight(" + HL_ACTIVE + ") { background-color: " + wordBg + "; }\n" +
           "::highlight(" + HL_FULL +   ") { background-color: " + fullBg + "; }";
-        document.head.appendChild(this._cssStyleEl);
+
+        // Prefer a constructable stylesheet adopted into the document. It lives
+        // in the CSSOM, not as a DOM <style> node, so SPA frameworks (X/Twitter's
+        // React, etc.) can't prune it from <head>, and it isn't subject to the
+        // page's style-src CSP. Fall back to a <style> element if unsupported.
+        let adopted = false;
+        try {
+          if ("adoptedStyleSheets" in Document.prototype && typeof CSSStyleSheet === "function") {
+            const sheet = new CSSStyleSheet();
+            sheet.replaceSync(cssText);
+            document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+            this._cssSheet = sheet;
+            adopted = true;
+          }
+        } catch (_) { /* fall through to <style> */ }
+
+        if (!adopted) {
+          this._cssStyleEl = document.createElement("style");
+          this._cssStyleEl.dataset.readaloud = "1";
+          this._cssStyleEl.textContent = cssText;
+          document.head.appendChild(this._cssStyleEl);
+        }
       }
     }
 
@@ -336,6 +356,13 @@
         this._cssStyleEl.parentNode.removeChild(this._cssStyleEl);
       }
       this._cssStyleEl = null;
+      if (this._cssSheet) {
+        try {
+          document.adoptedStyleSheets =
+            document.adoptedStyleSheets.filter((s) => s !== this._cssSheet);
+        } catch (_) {}
+        this._cssSheet = null;
+      }
       this.wordList = [];
       this._reconcileCursor = 0;
       this.mode = null;
