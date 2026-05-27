@@ -136,7 +136,12 @@ customBtn.addEventListener("click", async () => {
 document.getElementById("open-pdf").addEventListener("click", async () => {
   clearError();
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  const url = tab?.url || "";
+  const url = tab?.url || tab?.pendingUrl || "";
+  if (!url) {
+    // tab.url is hidden for file:// tabs unless file access is granted.
+    showError("Can't read this tab's URL. For local PDFs, enable “Allow access to file URLs” for ReadAloud at chrome://extensions, then reopen.");
+    return;
+  }
   if (!/\.pdf(\?|$)/i.test(url)) {
     showError("This tab doesn't look like a PDF. Open a .pdf first.");
     return;
