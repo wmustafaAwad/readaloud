@@ -143,9 +143,14 @@ test("ReadAloud on Wikipedia: player appears and word highlights", async () => {
     { timeout: 20_000 }
   );
 
-  // At least one .ra-word--active should appear once the model warms up + first audio plays.
+  // The active-word CSS Highlight should be populated once the model warms up
+  // and the first audio plays. (We highlight via the CSS Custom Highlight API
+  // now — no .ra-word spans — so the page DOM is never mutated.)
   await page.waitForFunction(
-    () => document.querySelectorAll(".ra-word--active").length > 0,
+    () => {
+      const hl = (window as any).CSS?.highlights?.get("ra-active-word");
+      return hl && hl.size > 0;
+    },
     null,
     { timeout: 90_000 }
   );

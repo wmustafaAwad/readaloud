@@ -141,7 +141,10 @@ test("contentEditable: cleanup unregisters highlights and removes injected style
   await browser.close();
 });
 
-test("Non-editable surface still uses span-mode (no regression)", async () => {
+test("Non-editable surface also uses css-highlight (no DOM mutation anywhere)", async () => {
+  // We use the CSS Custom Highlight API on ALL surfaces now — not just
+  // editable ones — so the highlight survives React/SPA re-renders (X/Twitter
+  // etc.). A plain <p> must therefore also stay unmutated.
   const browser = await chromium.launch({ headless: false });
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
@@ -156,19 +159,24 @@ test("Non-editable surface still uses span-mode (no regression)", async () => {
     const h = new H();
     h.setStyles({ enabled: false }, { enabled: true, color: "#fff176", opacity: 0.8 });
     const target = document.getElementById("target")!;
+    const beforeHTML = target.innerHTML;
     const range = document.createRange();
     range.selectNodeContents(target);
-    h.wrapRange(range);
+    const wrapped = h.wrapRange(range);
     return {
       mode: h.mode,
+      wrapped,
       spans: target.querySelectorAll(".ra-word").length,
+      domUnchanged: beforeHTML === target.innerHTML,
       hasActiveHighlight: !!(CSS.highlights && CSS.highlights.get("ra-active-word")),
     };
   });
 
-  expect(result.mode).toBe("span");
-  expect(result.spans).toBe(3);
-  expect(result.hasActiveHighlight).toBe(false);
+  expect(result.mode).toBe("css-highlight");
+  expect(result.wrapped).toBe(3);
+  expect(result.spans).toBe(0);
+  expect(result.domUnchanged).toBe(true);
+  expect(result.hasActiveHighlight).toBe(true);
 
   await browser.close();
 });

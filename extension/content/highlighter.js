@@ -50,12 +50,14 @@
       }
     }
 
-    /** Wrap each word inside `range`. On editable surfaces, uses the CSS
-     *  Custom Highlight API so the document content is never mutated; on
-     *  ordinary pages, wraps each word in <span class="ra-word">. Returns
-     *  the wrapped word count (matching the audio queue's globalIdx space). */
+    /** Wrap each word inside `range`. Prefers the CSS Custom Highlight API
+     *  EVERYWHERE: it never mutates the DOM, so the highlight survives
+     *  virtual-DOM re-renders (X/Twitter and other React/SPA sites) and
+     *  rich-text editors (Notion) alike. Falls back to wrapping each word in
+     *  <span class="ra-word"> only when the API is unavailable (old browsers).
+     *  Returns the word count (matching the audio queue's globalIdx space). */
     wrapRange(range) {
-      if (rangeTouchesEditable(range)) {
+      if (cssHighlightSupported()) {
         return this._wrapAsCssHighlights(range);
       }
       return this._wrapAsSpans(range);
@@ -63,10 +65,6 @@
 
     _wrapAsCssHighlights(range) {
       this.mode = "css-highlight";
-      if (typeof Highlight !== "function" || !(CSS && CSS.highlights)) {
-        // Older browsers — fail soft: audio still plays, no highlight.
-        return 0;
-      }
       this._installCssHighlightStyles();
 
       const walker = document.createTreeWalker(
@@ -344,26 +342,12 @@
     }
   }
 
-  function rangeTouchesEditable(range) {
+  function cssHighlightSupported() {
     return (
-      nodeIsInsideEditable(range.startContainer) ||
-      nodeIsInsideEditable(range.endContainer)
+      typeof Highlight === "function" &&
+      typeof CSS !== "undefined" &&
+      !!CSS.highlights
     );
-  }
-
-  function nodeIsInsideEditable(node) {
-    let n = node?.nodeType === Node.TEXT_NODE ? node.parentNode : node;
-    while (n && n.nodeType === Node.ELEMENT_NODE) {
-      if (n.isContentEditable) return true;
-      const tag = n.tagName;
-      if (tag === "TEXTAREA") return true;
-      if (tag === "INPUT") {
-        const type = (n.getAttribute("type") || "text").toLowerCase();
-        if (["text", "search", "url", "email", "tel", "password"].includes(type)) return true;
-      }
-      n = n.parentNode;
-    }
-    return false;
   }
 
   function hexWithAlpha(hex, opacity) {

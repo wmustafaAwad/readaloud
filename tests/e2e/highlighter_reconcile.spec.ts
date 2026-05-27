@@ -50,28 +50,27 @@ test("Highlighter.reconcileWithServerWords drops extra spans and renumbers", asy
 
     const textsAfter = h.wordList.map((w: any) => w.text);
     const idxAfter   = h.wordList.map((w: any) => w.idx);
-    const visibleSpans = Array.from(target.querySelectorAll("span.ra-word"))
-      .map((s) => (s as HTMLElement).textContent);
-    return { wrappedBefore, textsBefore, reconcile, textsAfter, idxAfter, visibleSpans };
+    const rangeTextsAfter = h.wordList.map((w: any) => w.range.toString());
+    return { wrappedBefore, textsBefore, reconcile, textsAfter, idxAfter, rangeTextsAfter };
   });
 
-  // Before reconcile: highlighter wrapped 5 tokens (alpha, beta, GARBAGE, gamma, delta).
+  // Before reconcile: highlighter saw 5 tokens (alpha, beta, GARBAGE, gamma, delta).
   expect(result.wrappedBefore).toBe(5);
   expect(result.textsBefore).toEqual(["alpha", "beta", "GARBAGE", "gamma", "delta"]);
 
-  // After reconcile: GARBAGE dropped, remaining 4 spans renumbered 0..3.
+  // After reconcile: GARBAGE dropped, remaining 4 renumbered 0..3.
   expect(result.reconcile.dropped).toBe(1);
   expect(result.reconcile.matched).toBe(4);
   expect(result.textsAfter).toEqual(["alpha", "beta", "gamma", "delta"]);
   expect(result.idxAfter).toEqual([0, 1, 2, 3]);
-  expect(result.visibleSpans).toEqual(["alpha", "beta", "gamma", "delta"]);
+  expect(result.rangeTextsAfter).toEqual(["alpha", "beta", "gamma", "delta"]);
 });
 
 test("Highlighter.reconcileWithServerWords keeps active highlight pointing at the right word", async () => {
-  // The whole point of dropping the extra spans: after reconcile, calling
-  // setActive(2) for the server's 3rd word ("gamma") must light up the
-  // visible "gamma" span — not the "GARBAGE" that wrapRange originally
-  // assigned globalIdx 2 to.
+  // The whole point of dropping the extra word: after reconcile, calling
+  // setActive(2) for the server's 3rd word ("gamma") must highlight the
+  // "gamma" range — not the "GARBAGE" that wrapRange originally assigned
+  // globalIdx 2 to.
   const browser = await chromium.launch({ headless: false });
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
@@ -95,8 +94,11 @@ test("Highlighter.reconcileWithServerWords keeps active highlight pointing at th
       { text: "delta", start: 0.9, end: 1.2 },
     ]);
     h.setActive(2);
-    const active = document.querySelector(".ra-word--active");
-    return (active as HTMLElement | null)?.textContent || null;
+    // CSS Custom Highlight API: the active-word highlight holds exactly the
+    // one range we set active.
+    const hl = CSS.highlights.get("ra-active-word");
+    const ranges = Array.from(hl || []);
+    return ranges.length === 1 ? ranges[0].toString() : null;
   });
 
   expect(activeText).toBe("gamma");
