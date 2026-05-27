@@ -104,6 +104,46 @@ test("Highlighter.reconcileWithServerWords keeps active highlight pointing at th
   expect(activeText).toBe("gamma");
 });
 
+test("Highlighter.reconcileWithServerWords: an unmatched server word leaves a gap, not a drift", async () => {
+  // The append-misalignment fix. If a server word has no DOM match, the DOM
+  // words AFTER it must keep the index matching their server/audio globalIdx —
+  // i.e. a gap, not a one-off shift that drifts the rest of the highlight.
+  const browser = await chromium.launch({ headless: false });
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  // DOM is MISSING "beta" (only alpha gamma delta present), but the server
+  // emits all four words alpha/beta/gamma/delta.
+  await page.setContent(`<html><body><p id="target">alpha gamma delta</p></body></html>`);
+  await page.addScriptTag({ path: HIGHLIGHTER_JS });
+
+  const result = await page.evaluate(() => {
+    const h = new window.__ReadAloud.Highlighter();
+    h.setStyles({ enabled: false }, { enabled: true, color: "#fff176", opacity: 0.8 });
+    const range = document.createRange();
+    range.selectNodeContents(document.getElementById("target")!);
+    h.wrapRange(range);
+    h.reconcileWithServerWords([
+      { text: "alpha", start: 0,   end: 0.3 },
+      { text: "beta",  start: 0.3, end: 0.6 }, // server word with NO DOM match
+      { text: "gamma", start: 0.6, end: 0.9 },
+      { text: "delta", start: 0.9, end: 1.2 },
+    ]);
+    // Map server/audio globalIdx -> highlighted word text.
+    const byIdx: Record<number, string> = {};
+    for (const w of h.wordList) byIdx[w.idx] = w.range.toString();
+    return byIdx;
+  });
+
+  // alpha got server idx 0; beta (idx 1) had no DOM word -> gap; gamma keeps
+  // idx 2 (NOT 1), delta keeps idx 3 (NOT 2). So when the audio speaks word 2
+  // (gamma), setActive(2) highlights gamma — not delta.
+  expect(result[0]).toBe("alpha");
+  expect(result[1]).toBeUndefined();   // gap — beta isn't on the page
+  expect(result[2]).toBe("gamma");
+  expect(result[3]).toBe("delta");
+  await browser.close();
+});
+
 test("Highlighter.reconcileWithServerWords is incremental across batches", async () => {
   // Server delivers words sentence-by-sentence. The reconciler must keep its
   // cursor across calls so the second batch resumes where the first left off,
@@ -155,7 +195,7 @@ test("Highlighter.reconcileWithServerWords is incremental across batches", async
   ]);
 
   expect(result.r2.dropped).toBe(1);
-  expect(result.r2.matched).toBe(5);
+  expect(result.r2.matched).toBe(2); // matched is now the count for THIS call
   expect(result.after2).toEqual([
     { text: "one",   idx: 0 },
     { text: "two",   idx: 1 },

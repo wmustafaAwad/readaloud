@@ -23,6 +23,7 @@
       this.fullHighlightStyle = null;
       this.wordHighlightStyle = null;
       this._reconcileCursor = 0;
+      this._serverWordCounter = 0; // mirrors the audio queue's globalIdx counter
       this._cssActiveHL = null;  // browser Highlight for the active word
       this._cssFullHL = null;    // browser Highlight for the full selection
       this._cssStyleEl = null;   // fallback injected <style> for ::highlight()
@@ -220,24 +221,31 @@
       return this.wordList.length;
     }
 
-    /** Reconcile wordList against the words the server actually produced.
-     *  Walks the incoming server-word list with a small lookahead, and for any
-     *  DOM span sitting between the cursor and the matched span, unwraps it
-     *  and removes it from wordList. After reconciliation, wordList[i].idx
-     *  matches the audio queue's globalIdx by construction.
+    /** Reconcile wordList against the words the server actually produced, in
+     *  streaming order. Each server word is assigned a monotonically-increasing
+     *  index (`_serverWordCounter`) that EXACTLY mirrors the audio queue's
+     *  globalIdx counter (both advance once per server word, in the same order,
+     *  across sentences AND appended blocks). The matched DOM word is stamped
+     *  with that index.
      *
-     *  This is a defensive layer: if some text-tokenization edge case ever
-     *  produces extra DOM spans that don't correspond to any server word, the
-     *  active-word highlight would race ahead of the audio. This method
-     *  guarantees the index spaces stay aligned regardless. */
+     *  Why not a contiguous renumber: the audio queue assigns globalIdx per
+     *  SERVER word. If a server word has no DOM match (a normalization quirk —
+     *  more common in appended tweets with numbers/punctuation), a contiguous
+     *  renumber would shift every following DOM word's index by one, and the
+     *  highlight would drift ahead of the audio from that point on. By keying
+     *  the DOM index to the server-word counter, an unmatched server word just
+     *  leaves a gap (that word doesn't highlight) without desyncing the rest. */
     reconcileWithServerWords(serverWords) {
       const LOOKAHEAD = 5;
       const norm = (s) => (s || "").toLowerCase().replace(/[^a-z0-9']/g, "");
       let dropped = 0;
+      let matched = 0;
 
       for (const sw of serverWords) {
+        const serverIdx = this._serverWordCounter++; // mirrors audio globalIdx
         const key = norm(sw.text);
         if (!key) continue;
+
         const end = Math.min(
           this._reconcileCursor + LOOKAHEAD + 1,
           this.wordList.length
@@ -247,16 +255,16 @@
           if (norm(this.wordList[i].text) === key) { found = i; break; }
         }
         if (found === -1) {
-          // No matching DOM span — the server got a word we don't have on the
-          // page (rare; usually a normalization quirk). Skip it for now.
+          // No DOM word for this server word — leave a gap (it won't highlight)
+          // but do NOT desync the indices of the words that follow.
           console.warn(
             "[readaloud] reconcile: server word",
             JSON.stringify(sw.text),
-            "not found in DOM near cursor",
-            this._reconcileCursor
+            "(idx " + serverIdx + ") has no DOM match"
           );
           continue;
         }
+        // Drop extra DOM words sitting before the match.
         if (found > this._reconcileCursor) {
           for (let i = this._reconcileCursor; i < found; i++) {
             const w = this.wordList[i];
@@ -266,8 +274,6 @@
                 w.el
               );
             }
-            // css-highlight mode: drop the range from the full-text highlight
-            // registry if it was in it.
             if (w.range && this._cssFullHL) {
               try { this._cssFullHL.delete(w.range); } catch (_) {}
             }
@@ -276,27 +282,26 @@
           this.wordList.splice(this._reconcileCursor, removed);
           this.wrappers = this.wrappers.filter((el) => el.parentNode);
           dropped += removed;
+          found = this._reconcileCursor;
+        }
+        // Stamp the matched DOM word with the SERVER word's index so it maps
+        // 1:1 onto the audio queue's globalIdx.
+        this.wordList[found].idx = serverIdx;
+        if (this.wordList[found].el) {
+          this.wordList[found].el.dataset.w = String(serverIdx);
         }
         this._reconcileCursor++;
-      }
-
-      // Renumber so wordList[i].idx === i, matching the audio queue's
-      // monotonically-increasing globalIdx counter.
-      for (let i = 0; i < this.wordList.length; i++) {
-        this.wordList[i].idx = i;
-        if (this.wordList[i].el) {
-          this.wordList[i].el.dataset.w = String(i);
-        }
+        matched++;
       }
 
       if (dropped > 0) {
         console.log(
           "[readaloud] reconcile: dropped",
           dropped,
-          "DOM span(s) not matched to server words"
+          "DOM word(s) not matched to server words"
         );
       }
-      return { dropped, matched: this._reconcileCursor };
+      return { dropped, matched };
     }
 
     /** Highlight word at given global index. Pass -1 to clear. */
@@ -351,6 +356,7 @@
       }
       this.wordList = [];
       this._reconcileCursor = 0;
+      this._serverWordCounter = 0;
       this.mode = null;
     }
   }
