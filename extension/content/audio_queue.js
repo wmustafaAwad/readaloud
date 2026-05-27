@@ -52,7 +52,6 @@
       this._lastPrevClickTs = 0;
 
       this.onWordAdvance = null;
-      this.onBuffering = null;
       this.onAutoplayBlocked = null;
 
       this._rafHandle = null;
@@ -281,7 +280,6 @@
         if (w.mediaStart <= pos && pos < w.mediaEnd) { activeIdx = w.globalIdx; break; }
       }
       this.onWordAdvance?.(activeIdx, this.alignment, pos);
-      this.onBuffering?.(this.isBuffering());
       this._rafHandle = requestAnimationFrame(() => this._tick());
     }
   }

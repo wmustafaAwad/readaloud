@@ -37,26 +37,37 @@
     console.log("[readaloud] captureSelectionRange — want:", want.slice(0, 80));
 
     // 1) Try the stash (set on mouseup / keyup / contextmenu). Require an exact
-    // normalized match — a partial overlap means we'd wrap the wrong span.
+    // normalized match AND that its nodes are still attached — on SPA sites
+    // (X/Twitter) the tweet can re-render between the mouseup that stashed the
+    // range and this call (e.g. when the toolbar popup steals focus),
+    // detaching the stashed range's text nodes. A detached range still
+    // stringifies fine but its rects are empty, so the highlight never paints.
     if (lastSelectionRange) {
       const stashed = normWS(lastSelectionText);
-      console.log("[readaloud]   stash candidate:", stashed.slice(0, 80));
-      if (stashed === want) return lastSelectionRange.cloneRange();
+      console.log("[readaloud]   stash candidate:", stashed.slice(0, 80), "connected:", rangeConnected(lastSelectionRange));
+      if (stashed === want && rangeConnected(lastSelectionRange)) {
+        return lastSelectionRange.cloneRange();
+      }
     } else {
       console.log("[readaloud]   no stashed range");
     }
 
-    // 2) Try the live selection.
+    // 2) Try the live selection (also must be attached).
     const sel = window.getSelection();
     if (sel && sel.rangeCount) {
+      const liveRange = sel.getRangeAt(0);
       const live = normWS(sel.toString());
-      console.log("[readaloud]   live selection:", live.slice(0, 80));
-      if (live === want) return sel.getRangeAt(0).cloneRange();
+      console.log("[readaloud]   live selection:", live.slice(0, 80), "connected:", rangeConnected(liveRange));
+      if (live === want && rangeConnected(liveRange)) {
+        return liveRange.cloneRange();
+      }
     } else {
       console.log("[readaloud]   no live selection");
     }
 
-    // 3) Scan the document for a whitespace-normalized match.
+    // 3) Scan the CURRENT document for a whitespace-normalized match. This
+    // always yields attached, paintable nodes — the reliable fallback when the
+    // stash/live range went stale after a re-render.
     const found = findRangeForNormalizedText(document.body, want);
     if (found) {
       console.log("[readaloud]   recovered via document scan");
@@ -64,6 +75,18 @@
     }
     console.log("[readaloud]   all strategies failed");
     return null;
+  }
+
+  /** A range is usable for highlighting only if both its boundary containers
+   *  are still attached to the live document. */
+  function rangeConnected(range) {
+    try {
+      return !!range &&
+        range.startContainer?.isConnected === true &&
+        range.endContainer?.isConnected === true;
+    } catch (_) {
+      return false;
+    }
   }
 
   function normWS(s) {
@@ -197,8 +220,6 @@
         player?.setPlaybackPhase(pp);
       }
     };
-    // onBuffering is still fired by the queue but we drive the display off
-    // playbackPhase, which is the single source of truth.
 
     queue.onAutoplayBlocked = () => {
       // The user's right-click → menu gesture didn't carry far enough to
