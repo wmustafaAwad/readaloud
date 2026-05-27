@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>ReadAloud PDF</title>
+  <link rel="stylesheet" href="viewer.css" />
+  <link rel="stylesheet" href="../content/styles.css" />
+</head>
+<body>
+  <div id="ra-pdf-toolbar">
+    <span id="ra-pdf-title">ReadAloud PDF</span>
+    <span id="ra-pdf-status">…</span>
+    <span class="ra-pdf-hint">Select text, then right-click → ReadAloud → Read aloud (or use the toolbar popup).</span>
+  </div>
+  <div id="ra-pdf-pages"></div>
+
+  <!-- ReadAloud engine. Classic scripts that set up window.__ReadAloud and the
+       message listener, exactly as on a normal page. lamejs is included here
+       directly (this viewer is opt-in) so Download works without lazy load. -->
+  <script src="../vendor/lame.min.js"></script>
+  <script src="../content/highlighter.js"></script>
+  <script src="../content/audio_queue.js"></script>
+  <script src="../content/mp3.js"></script>
+  <script src="../content/player.js"></script>
+  <script src="../content/content.js"></script>
+
+  <!-- PDF renderer (ES module). -->
+  <script type="module" src="viewer.js"></script>
+</body>
+</html>

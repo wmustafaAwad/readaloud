@@ -133,6 +133,19 @@ customBtn.addEventListener("click", async () => {
   }
 });
 
+document.getElementById("open-pdf").addEventListener("click", async () => {
+  clearError();
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const url = tab?.url || "";
+  if (!/\.pdf(\?|$)/i.test(url)) {
+    showError("This tab doesn't look like a PDF. Open a .pdf first.");
+    return;
+  }
+  const viewer = chrome.runtime.getURL("pdfviewer/viewer.html") + "?file=" + encodeURIComponent(url);
+  await chrome.tabs.create({ url: viewer });
+  window.close();
+});
+
 document.getElementById("open-options").addEventListener("click", (e) => {
   e.preventDefault();
   chrome.runtime.openOptionsPage();

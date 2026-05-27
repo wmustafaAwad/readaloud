@@ -6,6 +6,7 @@ const MENU_PARENT = "readaloud_parent";
 const MENU_READ = "readaloud_read";
 const MENU_APPEND = "readaloud_append";
 const MENU_CUSTOM = "readaloud_custom";
+const MENU_OPEN_PDF = "readaloud_open_pdf";
 
 const CONTENT_FILES = [
   "content/highlighter.js",
@@ -39,9 +40,28 @@ chrome.runtime.onInstalled.addListener(() => {
     title: "Custom read aloud",
     contexts: ["selection"],
   });
+  // PDF: open the current PDF in the ReadAloud viewer (text layer + highlight).
+  // Only shown on .pdf documents.
+  chrome.contextMenus.create({
+    id: MENU_OPEN_PDF,
+    title: "Open PDF in ReadAloud (with highlighting)",
+    contexts: ["page", "frame"],
+    documentUrlPatterns: ["*://*/*.pdf", "*://*/*.pdf?*", "file://*/*.pdf", "file://*/*.pdf?*"],
+  });
 });
 
+function openPdfViewer(pdfUrl) {
+  if (!pdfUrl) return;
+  const viewer = chrome.runtime.getURL("pdfviewer/viewer.html") + "?file=" + encodeURIComponent(pdfUrl);
+  chrome.tabs.create({ url: viewer });
+}
+
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId === MENU_OPEN_PDF) {
+    openPdfViewer(info.frameUrl || info.pageUrl || tab?.url);
+    return;
+  }
+
   if (!tab?.id || !info.selectionText) return;
 
   if (info.menuItemId === MENU_CUSTOM) {
