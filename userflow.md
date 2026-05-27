@@ -100,7 +100,3 @@ When the user right-clicks text then clicks "custom readaloud", they are redirec
 * model: The list of available models, the set of which changes immediately based on the chosen model, and the set of which is available for each model, are stored in a JSON.
 * sentence_delimter: "." (Shows what is considered a sentence delimiter. Could also be a regex)
 * max_sentence_word_count: 50 by default, Integer: the maximum number of words in any sentence before a new sentence begins.
-
-
-
-
