@@ -183,11 +183,16 @@
     highlighter.setStyles(settings.full_highlight, settings.word_highlight);
 
     const range = captureSelectionRange(text);
-    if (!range) {
-      player.setError("Lost track of the selection. Re-select the text and try again.");
-      return;
+    if (range) {
+      wrappedCount = highlighter.wrapRange(range);
+    } else {
+      // No locatable DOM range — e.g. a PDF (Chrome's built-in viewer renders
+      // text via an out-of-process plugin, so there's nothing in the DOM to
+      // highlight) or a selection that was cleared. Read aloud anyway, audio
+      // only; word highlighting is simply unavailable here.
+      wrappedCount = 0;
+      console.log("[readaloud] no DOM range for selection — audio-only (no highlight)");
     }
-    wrappedCount = highlighter.wrapRange(range);
 
     // The play button always toggles between pause and resume. The user's
     // click satisfies any pending autoplay policy automatically.
@@ -259,12 +264,12 @@
     }
     stashSelection();
     const range = captureSelectionRange(text);
-    if (!range) {
-      player.setError("Lost track of the selection. Re-select the text and try again.");
-      return;
+    if (range) {
+      // Continue the highlighter's wordList numbering for the new block.
+      wrappedCount += highlighter.appendRange(range);
+    } else {
+      console.log("[readaloud] append: no DOM range — audio-only (no highlight)");
     }
-    // Continue the highlighter's wordList numbering for the new block.
-    wrappedCount += highlighter.appendRange(range);
     // Re-open the queue (clears endOfStream; arms auto-resume) and show the new
     // block's generation lifecycle.
     firstSentenceSeen = false;
