@@ -91,7 +91,7 @@ test("AudioQueue: a buffer appended after the queue finished auto-resumes playba
   await browser.close();
 });
 
-test("Highlighter.appendRange continues globalIdx contiguously", async () => {
+test("Highlighter.appendRange + reconcile: server idxs continue contiguously across blocks", async () => {
   const browser = await chromium.launch({ headless: false });
   const page = await (await browser.newContext()).newPage();
   await page.setContent(`
@@ -108,23 +108,35 @@ test("Highlighter.appendRange continues globalIdx contiguously", async () => {
     const ra = document.createRange();
     ra.selectNodeContents(document.getElementById("a")!);
     const firstCount = h.wrapRange(ra);
+    // Reconcile the first block (3 server words).
+    h.reconcileWithServerWords([
+      { text: "alpha", start: 0,   end: 0.2 },
+      { text: "beta",  start: 0.2, end: 0.4 },
+      { text: "gamma", start: 0.4, end: 0.6 },
+    ]);
 
     const rb = document.createRange();
     rb.selectNodeContents(document.getElementById("b")!);
     const appended = h.appendRange(rb);
+    // Reconcile the appended block (2 more server words). The reconciler's
+    // cursor + serverWordCounter persist, so these get idxs 3 and 4.
+    h.reconcileWithServerWords([
+      { text: "delta",   start: 0.6, end: 0.8 },
+      { text: "epsilon", start: 0.8, end: 1.0 },
+    ]);
 
     return {
       firstCount,
       appended,
-      idxs: h.wordList.map((w: any) => w.idx),
-      texts: h.wordList.map((w: any) => (w.range ? w.range.toString() : w.el.textContent)),
+      idxs: h.wordList.map((w: any) => w.idxs.slice()),
+      texts: h.wordList.map((w: any) => (w.range ? w.range.toString() : w.el?.textContent ?? "")),
     };
   });
 
   expect(r.firstCount).toBe(3);
   expect(r.appended).toBe(2);
-  // Combined wordList must be contiguous 0..4 across both blocks.
-  expect(r.idxs).toEqual([0, 1, 2, 3, 4]);
+  // Server idxs must be contiguous 0..4 across both blocks after reconcile.
+  expect(r.idxs).toEqual([[0], [1], [2], [3], [4]]);
   expect(r.texts).toEqual(["alpha", "beta", "gamma", "delta", "epsilon"]);
   await browser.close();
 });
@@ -148,6 +160,15 @@ test("Highlighter: setActive on an appended word highlights the right one", asyn
     const rb = document.createRange();
     rb.selectNodeContents(document.getElementById("b")!);
     h.appendRange(rb);
+    // Stamp idxs via the server-word stream (this is what the live SSE path
+    // does — wrap is structural, reconcile assigns idxs).
+    h.reconcileWithServerWords([
+      { text: "alpha",   start: 0.0, end: 0.2 },
+      { text: "beta",    start: 0.2, end: 0.4 },
+      { text: "gamma",   start: 0.4, end: 0.6 },
+      { text: "delta",   start: 0.6, end: 0.8 },
+      { text: "epsilon", start: 0.8, end: 1.0 },
+    ]);
 
     h.setActive(4); // "epsilon", the 2nd appended word
     const hl = CSS.highlights.get("ra-active-word");

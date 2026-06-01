@@ -59,9 +59,13 @@ def synthesize(
                 continue
             if tok.start_ts is None or tok.end_ts is None:
                 continue
-            # Skip pure-punctuation tokens
-            if not any(c.isalnum() for c in txt):
-                continue
+            # We KEEP pure-punctuation tokens. Kokoro speaks several of them
+            # (e.g. "→" is pronounced "right arrow", "&" as "and") and produces
+            # real audio for them with valid start/end timing. Dropping them
+            # creates an alignment gap during which the audio is speaking but
+            # the highlighter has no entry to activate. The client wraps the
+            # corresponding source-text symbol as a "symbol" range so the two
+            # sides align 1:1.
             words.append(Word(
                 text=txt,
                 start=float(tok.start_ts) + seg_offset,

@@ -14,14 +14,14 @@ const __dirname = path.dirname(__filename);
 const REPO = path.resolve(__dirname, "../..");
 const HIGHLIGHTER_JS = path.join(REPO, "extension/content/highlighter.js");
 
-test("Highlighter.reconcileWithServerWords drops extra spans and renumbers", async () => {
+test("Highlighter.reconcileWithServerWords drops alpha extras the server didn't emit", async () => {
   const browser = await chromium.launch({ headless: false });
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
 
-  // Construct a DOM that, even with the punctuation-skip fix in place, has
-  // explicit non-punctuation tokens that the server would not emit. (Imagine
-  // a hypothetical future tokenizer mismatch.)
+  // DOM has an extra alpha word the server never speaks (mock tokenizer
+  // mismatch). After reconcile, the extra alpha must be dropped and the
+  // remaining four entries must each carry exactly the matching server idx.
   await page.setContent(`
 <html><body>
 <p id="target">alpha beta GARBAGE gamma delta</p>
@@ -39,30 +39,30 @@ test("Highlighter.reconcileWithServerWords drops extra spans and renumbers", asy
     const wrappedBefore = h.wrapRange(range);
     const textsBefore = h.wordList.map((w: any) => w.text);
 
-    // Server only knows about alpha, beta, gamma, delta — not GARBAGE.
-    const serverWords = [
+    const reconcile = h.reconcileWithServerWords([
       { text: "alpha", start: 0,   end: 0.3 },
       { text: "beta",  start: 0.3, end: 0.6 },
       { text: "gamma", start: 0.6, end: 0.9 },
       { text: "delta", start: 0.9, end: 1.2 },
-    ];
-    const reconcile = h.reconcileWithServerWords(serverWords);
+    ]);
 
-    const textsAfter = h.wordList.map((w: any) => w.text);
-    const idxAfter   = h.wordList.map((w: any) => w.idx);
-    const rangeTextsAfter = h.wordList.map((w: any) => w.range.toString());
-    return { wrappedBefore, textsBefore, reconcile, textsAfter, idxAfter, rangeTextsAfter };
+    return {
+      wrappedBefore,
+      textsBefore,
+      reconcile,
+      textsAfter: h.wordList.map((w: any) => w.text),
+      idxsAfter: h.wordList.map((w: any) => w.idxs.slice()),
+      rangeTextsAfter: h.wordList.map((w: any) => w.range.toString()),
+    };
   });
 
-  // Before reconcile: highlighter saw 5 tokens (alpha, beta, GARBAGE, gamma, delta).
   expect(result.wrappedBefore).toBe(5);
   expect(result.textsBefore).toEqual(["alpha", "beta", "GARBAGE", "gamma", "delta"]);
 
-  // After reconcile: GARBAGE dropped, remaining 4 renumbered 0..3.
   expect(result.reconcile.dropped).toBe(1);
   expect(result.reconcile.matched).toBe(4);
   expect(result.textsAfter).toEqual(["alpha", "beta", "gamma", "delta"]);
-  expect(result.idxAfter).toEqual([0, 1, 2, 3]);
+  expect(result.idxsAfter).toEqual([[0], [1], [2], [3]]);
   expect(result.rangeTextsAfter).toEqual(["alpha", "beta", "gamma", "delta"]);
 });
 
@@ -104,15 +104,14 @@ test("Highlighter.reconcileWithServerWords keeps active highlight pointing at th
   expect(activeText).toBe("gamma");
 });
 
-test("Highlighter.reconcileWithServerWords: an unmatched server word leaves a gap, not a drift", async () => {
-  // The append-misalignment fix. If a server word has no DOM match, the DOM
-  // words AFTER it must keep the index matching their server/audio globalIdx —
-  // i.e. a gap, not a one-off shift that drifts the rest of the highlight.
+test("Highlighter.reconcileWithServerWords: an unmatched alpha server word leaves a gap, not a drift", async () => {
+  // An alpha server word with no DOM match and no symbol nearby must NOT shift
+  // subsequent matches — beta is unmatched, but gamma still gets server idx 2
+  // and delta still gets idx 3. (When a symbol is present, that symbol absorbs
+  // — see highlighter_symbols.spec.ts. Here we test the no-symbol fallback.)
   const browser = await chromium.launch({ headless: false });
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
-  // DOM is MISSING "beta" (only alpha gamma delta present), but the server
-  // emits all four words alpha/beta/gamma/delta.
   await page.setContent(`<html><body><p id="target">alpha gamma delta</p></body></html>`);
   await page.addScriptTag({ path: HIGHLIGHTER_JS });
 
@@ -124,21 +123,22 @@ test("Highlighter.reconcileWithServerWords: an unmatched server word leaves a ga
     h.wrapRange(range);
     h.reconcileWithServerWords([
       { text: "alpha", start: 0,   end: 0.3 },
-      { text: "beta",  start: 0.3, end: 0.6 }, // server word with NO DOM match
+      { text: "beta",  start: 0.3, end: 0.6 }, // alpha server word with NO DOM home
       { text: "gamma", start: 0.6, end: 0.9 },
       { text: "delta", start: 0.9, end: 1.2 },
     ]);
-    // Map server/audio globalIdx -> highlighted word text.
-    const byIdx: Record<number, string> = {};
-    for (const w of h.wordList) byIdx[w.idx] = w.range.toString();
-    return byIdx;
+    // For each server idx, which DOM range lights up via setActive?
+    const lit = (i: number): string | undefined => {
+      h.setActive(i);
+      const hl = (window as any).CSS.highlights.get("ra-active-word");
+      const ranges = Array.from(hl || []) as Range[];
+      return ranges.length === 1 ? ranges[0].toString() : undefined;
+    };
+    return { 0: lit(0), 1: lit(1), 2: lit(2), 3: lit(3) };
   });
 
-  // alpha got server idx 0; beta (idx 1) had no DOM word -> gap; gamma keeps
-  // idx 2 (NOT 1), delta keeps idx 3 (NOT 2). So when the audio speaks word 2
-  // (gamma), setActive(2) highlights gamma — not delta.
   expect(result[0]).toBe("alpha");
-  expect(result[1]).toBeUndefined();   // gap — beta isn't on the page
+  expect(result[1]).toBeUndefined();   // gap — no DOM "beta" and no symbol to absorb
   expect(result[2]).toBe("gamma");
   expect(result[3]).toBe("delta");
   await browser.close();
@@ -171,36 +171,40 @@ test("Highlighter.reconcileWithServerWords is incremental across batches", async
       { text: "two",   start: 0.2, end: 0.4 },
       { text: "three", start: 0.4, end: 0.6 },
     ]);
-    const after1 = h.wordList.map((w: any) => ({ text: w.text, idx: w.idx }));
+    const after1 = h.wordList.map((w: any) => ({ text: w.text, idxs: w.idxs.slice() }));
 
     // Batch 2: next 2 words. The DOM still has "EXTRA" between "three" and
-    // "four", so reconcile must drop it and renumber 0..4 (not 0..5).
+    // "four", so reconcile must drop it. Stamped idxs reflect the original
+    // server-idx space (0..4); EXTRA leaves no entry behind.
     const r2 = h.reconcileWithServerWords([
       { text: "four", start: 0.6, end: 0.8 },
       { text: "five", start: 0.8, end: 1.0 },
     ]);
-    const after2 = h.wordList.map((w: any) => ({ text: w.text, idx: w.idx }));
+    const after2 = h.wordList.map((w: any) => ({ text: w.text, idxs: w.idxs.slice() }));
 
     return { r1, after1, r2, after2 };
   });
 
-  expect(result.r1).toEqual({ dropped: 0, matched: 3 });
+  expect(result.r1.matched).toBe(3);
+  expect(result.r1.dropped).toBe(0);
+  // After batch 1: three reconciled words, plus EXTRA + four + five still un-stamped.
   expect(result.after1).toEqual([
-    { text: "one",   idx: 0 },
-    { text: "two",   idx: 1 },
-    { text: "three", idx: 2 },
-    { text: "EXTRA", idx: 3 },
-    { text: "four",  idx: 4 },
-    { text: "five",  idx: 5 },
+    { text: "one",   idxs: [0] },
+    { text: "two",   idxs: [1] },
+    { text: "three", idxs: [2] },
+    { text: "EXTRA", idxs: []  },
+    { text: "four",  idxs: []  },
+    { text: "five",  idxs: []  },
   ]);
 
   expect(result.r2.dropped).toBe(1);
-  expect(result.r2.matched).toBe(2); // matched is now the count for THIS call
+  expect(result.r2.matched).toBe(2);
+  // After batch 2: EXTRA dropped, four & five stamped with their server idxs.
   expect(result.after2).toEqual([
-    { text: "one",   idx: 0 },
-    { text: "two",   idx: 1 },
-    { text: "three", idx: 2 },
-    { text: "four",  idx: 3 },
-    { text: "five",  idx: 4 },
+    { text: "one",   idxs: [0] },
+    { text: "two",   idxs: [1] },
+    { text: "three", idxs: [2] },
+    { text: "four",  idxs: [3] },
+    { text: "five",  idxs: [4] },
   ]);
 });

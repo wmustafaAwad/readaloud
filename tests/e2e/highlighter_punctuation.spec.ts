@@ -1,12 +1,13 @@
-// Regression test: the highlighter must NOT treat pure-punctuation tokens as
-// words. The server (tts_kokoro.py) skips punctuation in its word-level
-// alignment, so counting it on the DOM side would put the highlighter
-// globalIdx ahead of the audio-queue globalIdx — visually, the active word
-// would race ahead of the audio every time the reader passed a "(", ")", or
-// "." that sat in its own text node.
+// Contract: the highlighter wraps EVERY non-whitespace source token (alpha
+// AND symbol). Kokoro speaks symbols like "→" / "&" / "(" with real audio
+// and timing, so a DOM range is needed for each so the highlight tracks the
+// audio. Alpha tokens match server words by text; symbol tokens absorb
+// whatever the server emitted at their position. See `reconcileWithServerWords`.
 //
-// The highlighter now uses the CSS Custom Highlight API everywhere (no DOM
-// mutation), so we assert on the per-word Range list instead of <span>s.
+// (Previous version of these tests asserted the OPPOSITE — that punctuation
+// was NOT wrapped — based on the older design that dropped symbols on both
+// sides in lockstep. That created an alignment gap during which Kokoro was
+// speaking but no DOM entry was lit; fixed in the symbol-as-first-class change.)
 
 import { test, expect, chromium } from "@playwright/test";
 import path from "node:path";
@@ -17,7 +18,7 @@ const __dirname = path.dirname(__filename);
 const REPO = path.resolve(__dirname, "../..");
 const HIGHLIGHTER_JS = path.join(REPO, "extension/content/highlighter.js");
 
-test("Highlighter: punctuation tokens are not counted as words (no index drift)", async () => {
+test("Highlighter: every non-whitespace source token is wrapped (alpha + symbol)", async () => {
   const browser = await chromium.launch({ headless: false });
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
@@ -42,23 +43,27 @@ test("Highlighter: punctuation tokens are not counted as words (no index drift)"
     return {
       wrappedCount,
       mode: h.mode,
-      rangeTexts: h.wordList.map((w: any) => w.range.toString()),
+      entries: h.wordList.map((w: any) => ({
+        text: w.range.toString(),
+        isSymbol: w.isSymbol,
+      })),
       domUnchanged: beforeHTML === target.innerHTML,
       raSpans: target.querySelectorAll(".ra-word").length,
     };
   });
 
-  // Five word-bearing tokens — exactly matching what the server emits. The
-  // trailing "." between "(computation)" and "Modern" is NOT a word.
+  // Six whitespace-separated tokens. "(computation)" is one token containing
+  // alnum (alpha). The standalone "." between ")" and "Modern" is a symbol.
   expect(result.mode).toBe("css-highlight");
-  expect(result.wrappedCount).toBe(5);
-  expect(result.rangeTexts).toEqual([
-    "or",
-    "logical",
-    "operations",
-    "(computation)",
-    "Modern",
+  expect(result.entries).toEqual([
+    { text: "or",             isSymbol: false },
+    { text: "logical",        isSymbol: false },
+    { text: "operations",     isSymbol: false },
+    { text: "(computation)",  isSymbol: false },
+    { text: ".",              isSymbol: true },
+    { text: "Modern",         isSymbol: false },
   ]);
+  expect(result.wrappedCount).toBe(6);
   expect(result.domUnchanged).toBe(true);
   expect(result.raSpans).toBe(0);
 
@@ -98,7 +103,7 @@ test("Highlighter: a range INSIDE a single text node still wraps words", async (
   await browser.close();
 });
 
-test("Highlighter: standalone bracket as its own text node is not a word either", async () => {
+test("Highlighter: a standalone bracket in its own text node is wrapped as a symbol", async () => {
   const browser = await chromium.launch({ headless: false });
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
@@ -119,14 +124,25 @@ test("Highlighter: standalone bracket as its own text node is not a word either"
     const wrappedCount = h.wrapRange(range);
     return {
       wrappedCount,
-      rangeTexts: h.wordList.map((w: any) => w.range.toString()),
+      entries: h.wordList.map((w: any) => ({
+        text: w.range.toString(),
+        isSymbol: w.isSymbol,
+      })),
     };
   });
 
-  // "prefix", "computation", "suffix" — the "(" and ")." aren't words, so the
-  // highlighter's index space matches the server's word indexing.
-  expect(result.wrappedCount).toBe(3);
-  expect(result.rangeTexts).toEqual(["prefix", "computation", "suffix"]);
+  // Five whitespace-separated tokens: "prefix", "(", "computation", ").", "suffix".
+  // "(" alone is a symbol; ")." has alnum-free chars but is mixed via the
+  // anchor end + period — the period after ")" is attached so ")." is one
+  // token that contains no alnum → also a symbol.
+  expect(result.wrappedCount).toBe(5);
+  expect(result.entries).toEqual([
+    { text: "prefix",      isSymbol: false },
+    { text: "(",           isSymbol: true },
+    { text: "computation", isSymbol: false },
+    { text: ").",          isSymbol: true },
+    { text: "suffix",      isSymbol: false },
+  ]);
 
   await browser.close();
 });

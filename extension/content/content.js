@@ -206,7 +206,12 @@
     queue.onWordAdvance = (idx, alignment, mediaPos) => {
       highlighter?.setActive(idx);
       player?.setCurrentTime(queue.currentTime());
-      const spoken = alignment.filter((w) => w.mediaEnd < mediaPos).length;
+      // Word counter and remaining-time math ignore punctuation tokens: the
+      // alignment now includes symbols/periods that Kokoro speaks briefly
+      // (so the highlight tracks them), but the user-visible "X words" should
+      // count real words.
+      const isAlpha = (w) => /[\p{L}\p{N}]/u.test(w.text || "");
+      const spoken = alignment.filter((w) => w.mediaEnd < mediaPos && isAlpha(w)).length;
       player?.setWordCount(spoken);
 
       if (queue.endOfStream) {
@@ -214,8 +219,9 @@
         // buffer durations, no estimate.
         player?.setTotalEstimate(queue.totalScheduledDuration());
       } else {
-        const wordsLeft = Math.max(0, wrappedCount - alignment.length);
-        const observedWpm = computeObservedWpm(alignment, mediaPos);
+        const alphaAlignment = alignment.filter(isAlpha);
+        const wordsLeft = Math.max(0, wrappedCount - alphaAlignment.length);
+        const observedWpm = computeObservedWpm(alphaAlignment, mediaPos);
         const estLeftS = estimateRemainingSec(wordsLeft, observedWpm);
         player?.setTotalEstimate(queue.totalScheduledDuration() + estLeftS);
       }

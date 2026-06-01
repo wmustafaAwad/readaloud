@@ -83,11 +83,13 @@ test("X tweet DOM: highlight uses css mode and produces paintable ranges", async
   });
 
   expect(result.mode).toBe("css-highlight");
-  // Words: Building, in, public, is, underrated, Read, this, #build, thread, now
-  expect(result.wrapped).toBe(10);
+  // Eleven whitespace-separated tokens. Symbol tokens are now wrapped too —
+  // the standalone "." between "underrated" and "Read" gets its own range so
+  // its Kokoro-spoken span has a DOM target.
+  expect(result.wrapped).toBe(11);
   expect(result.rangeInfo.map((r) => r.text)).toEqual([
     "Building", "in", "public", "is", "underrated",
-    "Read", "this", "#build", "thread", "now",
+    ".", "Read", "this", "#build", "thread", "now",
   ]);
   // The load-bearing assertion: every word range is attached AND paintable.
   for (const r of result.rangeInfo) {
@@ -111,8 +113,25 @@ test("X tweet DOM: setActive highlights the correct word range", async () => {
     range.selectNodeContents(tweet);
     h.wrapRange(range);
 
+    // Stamp the wordList with server-word idxs (one per visible token —
+    // alpha words by text, the "." symbol absorbs nothing in this synthetic
+    // batch and so just gets its own idx).
+    h.reconcileWithServerWords([
+      { text: "Building",   start: 0.0, end: 0.2 },
+      { text: "in",         start: 0.2, end: 0.3 },
+      { text: "public",     start: 0.3, end: 0.5 },
+      { text: "is",         start: 0.5, end: 0.6 },
+      { text: "underrated", start: 0.6, end: 0.9 },
+      { text: ".",          start: 0.9, end: 1.0 },
+      { text: "Read",       start: 1.0, end: 1.2 },
+      { text: "this",       start: 1.2, end: 1.3 },
+      { text: "#build",     start: 1.3, end: 1.6 },
+      { text: "thread",     start: 1.6, end: 1.8 },
+      { text: "now",        start: 1.8, end: 2.0 },
+    ]);
+
     const out: { idx: number; text: string; size: number }[] = [];
-    for (const i of [0, 4, 7, 9]) {
+    for (const i of [0, 4, 5, 8, 10]) {
       h.setActive(i);
       const hl = CSS.highlights.get("ra-active-word");
       const ranges = Array.from(hl || []);
@@ -122,10 +141,11 @@ test("X tweet DOM: setActive highlights the correct word range", async () => {
   });
 
   expect(observed).toEqual([
-    { idx: 0, text: "Building",   size: 1 },
-    { idx: 4, text: "underrated", size: 1 },
-    { idx: 7, text: "#build",     size: 1 },
-    { idx: 9, text: "now",        size: 1 },
+    { idx: 0,  text: "Building",   size: 1 },
+    { idx: 4,  text: "underrated", size: 1 },
+    { idx: 5,  text: ".",          size: 1 },
+    { idx: 8,  text: "#build",     size: 1 },
+    { idx: 10, text: "now",        size: 1 },
   ]);
 
   await browser.close();

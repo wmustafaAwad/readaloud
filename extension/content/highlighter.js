@@ -19,7 +19,13 @@
     constructor() {
       this.mode = null;          // "span" | "css-highlight" | null
       this.wrappers = [];        // span elements (span mode only)
-      this.wordList = [];        // [{ el?, range?, idx, text }]
+      // wordList entries — one per source-text token (alpha OR symbol):
+      //   { el?, range?, idxs: number[], text, isSymbol }
+      // `idxs` lists every server-word global idx bound to this DOM range.
+      // Alpha tokens typically hold exactly one (matched by text); symbol
+      // tokens may hold zero, one, or several (each unmatched server word
+      // that has no other home gets absorbed by the nearest symbol).
+      this.wordList = [];
       this.fullHighlightStyle = null;
       this.wordHighlightStyle = null;
       this._reconcileCursor = 0;
@@ -82,30 +88,32 @@
 
       const textNodes = collectTextNodes(range);
 
-      let globalIdx = this.wordList.length; // continue numbering for appends
       for (const tn of textNodes) {
         const start = tn === range.startContainer ? range.startOffset : 0;
         const end = tn === range.endContainer ? range.endOffset : tn.data.length;
         if (end <= start) continue;
-        // Walk char-by-char so we know exact offsets into the text node.
         let i = start;
         while (i < end) {
-          // Skip whitespace
           while (i < end && /\s/.test(tn.data[i])) i++;
           if (i >= end) break;
           const tokStart = i;
           while (i < end && !/\s/.test(tn.data[i])) i++;
           const tok = tn.data.slice(tokStart, i);
-          if (!/[\p{L}\p{N}]/u.test(tok)) continue; // punctuation-only
+          // Wrap EVERY non-whitespace token. Alpha tokens (containing a
+          // letter or digit) match by text against server words; symbol
+          // tokens (no alnum) absorb server tokens that have no other home —
+          // Kokoro speaks symbols like "→" / "&" / "%" with real audio and
+          // timing, and we need a DOM range to light up during that audio.
+          const isSymbol = !/[\p{L}\p{N}]/u.test(tok);
           const wordRange = document.createRange();
           wordRange.setStart(tn, tokStart);
           wordRange.setEnd(tn, i);
           this.wordList.push({
             range: wordRange,
-            idx: globalIdx,
+            idxs: [],
             text: tok.replace(/[^\w']/g, ""),
+            isSymbol,
           });
-          globalIdx += 1;
           if (this.fullHighlightStyle?.enabled) {
             this._cssFullHL.add(wordRange);
           }
@@ -166,7 +174,6 @@
       this.mode = "span";
       const textNodes = collectTextNodes(range);
 
-      let globalIdx = this.wordList.length; // continue numbering for appends
       for (const tn of textNodes) {
         const start = tn === range.startContainer ? range.startOffset : 0;
         const end =
@@ -175,31 +182,28 @@
         if (!slice.trim()) continue;
 
         // Tokenize: preserve whitespace as separate tokens.
-        // Pure-punctuation tokens (no letters/digits) are NOT wrapped — the
-        // server's word alignment skips punctuation, so wrapping them here
-        // would drift the highlighter's globalIdx ahead of the audio queue's
-        // globalIdx by one per punctuation token.
+        // Wrap EVERY non-whitespace token (alpha or symbol). Kokoro speaks
+        // symbol tokens like "→" / "&" / "%" with real audio; we need a DOM
+        // range to light up during their span. See the css-highlight wrap.
         const tokens = slice.split(/(\s+)/);
         const frag = document.createDocumentFragment();
         for (const tok of tokens) {
           if (!tok.length) continue;
           if (/^\s+$/.test(tok)) {
             frag.appendChild(document.createTextNode(tok));
-          } else if (!/[\p{L}\p{N}]/u.test(tok)) {
-            // Punctuation-only chunk (e.g. "(", ".", ").") — emit as plain text.
-            frag.appendChild(document.createTextNode(tok));
           } else {
+            const isSymbol = !/[\p{L}\p{N}]/u.test(tok);
             const span = document.createElement("span");
             span.className = "ra-word";
-            span.dataset.w = String(globalIdx);
+            span.dataset.w = "";
             span.textContent = tok;
             this.wrappers.push(span);
             this.wordList.push({
               el: span,
-              idx: globalIdx,
+              idxs: [],
               text: tok.replace(/[^\w']/g, ""),
+              isSymbol,
             });
-            globalIdx += 1;
             frag.appendChild(span);
           }
         }
@@ -225,49 +229,57 @@
      *  streaming order. Each server word is assigned a monotonically-increasing
      *  index (`_serverWordCounter`) that EXACTLY mirrors the audio queue's
      *  globalIdx counter (both advance once per server word, in the same order,
-     *  across sentences AND appended blocks). The matched DOM word is stamped
-     *  with that index.
+     *  across sentences AND appended blocks).
      *
-     *  Why not a contiguous renumber: the audio queue assigns globalIdx per
-     *  SERVER word. If a server word has no DOM match (a normalization quirk —
-     *  more common in appended tweets with numbers/punctuation), a contiguous
-     *  renumber would shift every following DOM word's index by one, and the
-     *  highlight would drift ahead of the audio from that point on. By keying
-     *  the DOM index to the server-word counter, an unmatched server word just
-     *  leaves a gap (that word doesn't highlight) without desyncing the rest. */
+     *  Two kinds of DOM entries:
+     *    - alpha (isSymbol=false): matched by normalized text.
+     *    - symbol: never matched by text. Instead, it ABSORBS any server token
+     *      that has no alpha home — Kokoro speaks symbols like "→" / "&" / "%"
+     *      with real audio + timing, so the DOM symbol stays lit during that
+     *      audio. One symbol can hold several server idxs (e.g. if Kokoro ever
+     *      expanded "→" to "right" + "arrow" the same range absorbs both).
+     *
+     *  An unmatched-and-unabsorbable server token leaves a gap (no highlight
+     *  for those few hundred ms) without desyncing the rest. */
     reconcileWithServerWords(serverWords) {
       const LOOKAHEAD = 5;
       const norm = (s) => (s || "").toLowerCase().replace(/[^a-z0-9']/g, "");
       let dropped = 0;
       let matched = 0;
+      let absorbed = 0;
 
-      for (const sw of serverWords) {
-        const serverIdx = this._serverWordCounter++; // mirrors audio globalIdx
-        const key = norm(sw.text);
-        if (!key) continue;
-
-        const end = Math.min(
-          this._reconcileCursor + LOOKAHEAD + 1,
-          this.wordList.length
-        );
-        let found = -1;
+      const findAlphaMatch = (key) => {
+        // Look ahead from the cursor for an alpha word whose text matches.
+        // Skip symbols while scanning — they don't match by text.
+        const end = Math.min(this._reconcileCursor + LOOKAHEAD + 1, this.wordList.length);
         for (let i = this._reconcileCursor; i < end; i++) {
-          if (norm(this.wordList[i].text) === key) { found = i; break; }
+          const w = this.wordList[i];
+          if (w.isSymbol) continue;
+          if (norm(w.text) === key) return i;
         }
-        if (found === -1) {
-          // No DOM word for this server word — leave a gap (it won't highlight)
-          // but do NOT desync the indices of the words that follow.
-          console.warn(
-            "[readaloud] reconcile: server word",
-            JSON.stringify(sw.text),
-            "(idx " + serverIdx + ") has no DOM match"
-          );
-          continue;
+        return -1;
+      };
+
+      const nearestSymbol = () => {
+        // First symbol at or just past the cursor (within the lookahead window).
+        const end = Math.min(this._reconcileCursor + LOOKAHEAD, this.wordList.length);
+        for (let i = this._reconcileCursor; i < end; i++) {
+          if (this.wordList[i].isSymbol) return i;
         }
-        // Drop extra DOM words sitting before the match.
-        if (found > this._reconcileCursor) {
-          for (let i = this._reconcileCursor; i < found; i++) {
-            const w = this.wordList[i];
+        return -1;
+      };
+
+      const dropAlphaExtras = (from, untilExclusive) => {
+        // Drop ALPHA entries in [from, untilExclusive); keep symbols (they may
+        // already hold absorbed server idxs from prior iterations).
+        let writeIdx = from;
+        let removed = 0;
+        for (let i = from; i < untilExclusive; i++) {
+          const w = this.wordList[i];
+          if (w.isSymbol) {
+            // keep — swap into the write position
+            this.wordList[writeIdx++] = w;
+          } else {
             if (w.el && w.el.parentNode) {
               w.el.parentNode.replaceChild(
                 document.createTextNode(w.el.textContent || ""),
@@ -277,40 +289,94 @@
             if (w.range && this._cssFullHL) {
               try { this._cssFullHL.delete(w.range); } catch (_) {}
             }
+            removed++;
           }
-          const removed = found - this._reconcileCursor;
-          this.wordList.splice(this._reconcileCursor, removed);
+        }
+        if (removed > 0) {
+          // Shift the tail down by `removed`.
+          this.wordList.copyWithin(writeIdx, untilExclusive);
+          this.wordList.length -= removed;
           this.wrappers = this.wrappers.filter((el) => el.parentNode);
-          dropped += removed;
-          found = this._reconcileCursor;
         }
-        // Stamp the matched DOM word with the SERVER word's index so it maps
-        // 1:1 onto the audio queue's globalIdx.
-        this.wordList[found].idx = serverIdx;
-        if (this.wordList[found].el) {
-          this.wordList[found].el.dataset.w = String(serverIdx);
+        return removed;
+      };
+
+      for (const sw of serverWords) {
+        const serverIdx = this._serverWordCounter++; // mirrors audio globalIdx
+        const key = norm(sw.text);
+
+        let found = key ? findAlphaMatch(key) : -1;
+
+        if (found !== -1) {
+          // Drop any alpha extras (keeping symbols) sitting between cursor and match.
+          if (found > this._reconcileCursor) {
+            const removed = dropAlphaExtras(this._reconcileCursor, found);
+            dropped += removed;
+            found -= removed;
+          }
+          const w = this.wordList[found];
+          w.idxs.push(serverIdx);
+          if (w.el) w.el.dataset.w = w.idxs.join(",");
+          this._reconcileCursor = found + 1;
+          matched++;
+          continue;
         }
-        this._reconcileCursor++;
-        matched++;
+
+        // No alpha text match. Try to absorb into a nearby symbol first.
+        const sym = nearestSymbol();
+        if (sym !== -1) {
+          const w = this.wordList[sym];
+          w.idxs.push(serverIdx);
+          if (w.el) w.el.dataset.w = w.idxs.join(",");
+          // Don't advance cursor — a symbol can absorb several consecutive
+          // unmatched server tokens before an alpha match pushes past it.
+          absorbed++;
+          continue;
+        }
+
+        // Still no home. A pure-punctuation server token (empty norm — Kokoro
+        // emits these for sentence-ending '.', ',', etc. that the DOM fused
+        // into the prior alpha word, e.g. "then.") attaches to the most
+        // recently stamped DOM entry, so its brief audio still lights
+        // something — the trailing punctuation visually belongs to that word.
+        if (!key && this._reconcileCursor > 0) {
+          const prev = this.wordList[this._reconcileCursor - 1];
+          if (prev) {
+            prev.idxs.push(serverIdx);
+            if (prev.el) prev.el.dataset.w = prev.idxs.join(",");
+            absorbed++;
+            continue;
+          }
+        }
+
+        // Truly orphaned server token (an alpha word with no DOM word and no
+        // symbol in range). Leaves a brief dark gap, but doesn't desync.
+        console.warn(
+          "[readaloud] reconcile: server word",
+          JSON.stringify(sw.text),
+          "(idx " + serverIdx + ") has no DOM match"
+        );
       }
 
       if (dropped > 0) {
         console.log(
           "[readaloud] reconcile: dropped",
           dropped,
-          "DOM word(s) not matched to server words"
+          "DOM alpha word(s) not matched to server words"
         );
       }
-      return { dropped, matched };
+      return { dropped, matched, absorbed };
     }
 
-    /** Highlight word at given global index. Pass -1 to clear. */
+    /** Highlight word at given global index. Pass -1 to clear. A single DOM
+     *  entry can be bound to several server idxs (symbol absorption), so we
+     *  test membership rather than equality. */
     setActive(globalIdx) {
       if (this.mode === "css-highlight") {
         if (!this._cssActiveHL) return;
         this._cssActiveHL.clear();
         for (const w of this.wordList) {
-          if (w.idx === globalIdx && w.range) {
+          if (w.range && w.idxs && w.idxs.includes(globalIdx)) {
             this._cssActiveHL.add(w.range);
             return;
           }
@@ -319,7 +385,7 @@
       }
       for (const w of this.wordList) {
         if (!w.el) continue;
-        if (w.idx === globalIdx) w.el.classList.add("ra-word--active");
+        if (w.idxs && w.idxs.includes(globalIdx)) w.el.classList.add("ra-word--active");
         else w.el.classList.remove("ra-word--active");
       }
     }

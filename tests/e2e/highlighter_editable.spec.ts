@@ -87,6 +87,15 @@ test("contentEditable: setActive(idx) moves the highlighted range correctly", as
     const range = document.createRange();
     range.selectNodeContents(target);
     h.wrapRange(range);
+    // Reconcile populates idxs (wrap alone no longer assigns wrap-time idx;
+    // the contract is that the live SSE stream owns the numbering via
+    // reconcileWithServerWords).
+    h.reconcileWithServerWords([
+      { text: "alpha", start: 0,   end: 0.2 },
+      { text: "beta",  start: 0.2, end: 0.4 },
+      { text: "gamma", start: 0.4, end: 0.6 },
+      { text: "delta", start: 0.6, end: 0.8 },
+    ]);
 
     const observed: { idx: number; size: number; text: string }[] = [];
     for (const i of [0, 1, 2, 3]) {
