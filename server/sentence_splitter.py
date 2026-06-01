@@ -14,22 +14,25 @@ def split_sentences(
 ) -> list[str]:
     """Split `text` into sentence-sized chunks.
 
-    1. End a sentence at any character in `delimiter` or `ALWAYS_ENDERS`.
+    1. End a sentence at any character in `delimiter` or `ALWAYS_ENDERS` ONLY
+       when that character is followed by whitespace or end-of-string. This
+       keeps in-token periods together — e.g. "2.0.0", "U.S.", file names
+       and decimal numbers do NOT become sentence boundaries (otherwise the
+       TTS pipeline phonemizes each fragment in isolation, mangling
+       pronunciation and breaking the highlighter's word↔audio mapping).
     2. If a sentence exceeds `max_words`, hard-split on word boundary so
        no chunk exceeds the cap.
-    3. Whitespace between sentences is stripped; punctuation is retained
-       on the trailing sentence so TTS prosody is natural.
+    3. Whitespace between sentences is stripped; the ender is retained on
+       the trailing sentence so TTS prosody is natural.
     """
     if not text.strip():
         return []
 
     enders = re.escape("".join(set(delimiter + ALWAYS_ENDERS)))
-    pattern = re.compile(rf"([^{enders}]+[{enders}]+)")
-
-    raw = pattern.findall(text)
-    tail = pattern.sub("", text).strip()
-    if tail:
-        raw.append(tail)
+    # Split on whitespace immediately following an ender. The lookbehind keeps
+    # the ender attached to the preceding sentence.
+    pattern = re.compile(rf"(?<=[{enders}])\s+")
+    raw = [s for s in pattern.split(text.strip()) if s]
 
     out: list[str] = []
     for s in raw:
