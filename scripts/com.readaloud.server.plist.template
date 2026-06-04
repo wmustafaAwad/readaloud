@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Reference template for the ReadAloud TTS server LaunchAgent.
+
+  Do NOT install this file directly — the @PLACEHOLDER@ tokens must be replaced
+  with absolute paths first. Run `scripts/install-launchd.sh`, which fills these
+  in from the live checkout location and installs the result into
+  ~/Library/LaunchAgents/com.readaloud.server.plist.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.readaloud.server</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>@RUN_SERVER_SH@</string>
+    </array>
+
+    <!-- Start at login and keep it running; relaunch if it crashes. -->
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+
+    <!-- Don't hammer relaunches if it fails immediately. -->
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+
+    <key>WorkingDirectory</key>
+    <string>@REPO@</string>
+
+    <key>StandardOutPath</key>
+    <string>@LOG@</string>
+    <key>StandardErrorPath</key>
+    <string>@LOG@</string>
+</dict>
+</plist>
