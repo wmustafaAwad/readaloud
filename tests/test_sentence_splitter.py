@@ -55,6 +55,38 @@ class SplitSentencesTests(unittest.TestCase):
             ["one two three", "four five six", "seven eight nine", "ten."],
         )
 
+    def test_dotted_abbreviation_pm_does_not_split(self):
+        # "p.m." is a dotted initialism, not a sentence end. It must stay in the
+        # same sentence as the following word so Kokoro reads "12:11 p.m.
+        # Eastern" as one natural phrase (and the highlight tracks it cleanly).
+        text = (
+            "The Dow fell 373 points, or 0.7%, as of 12:11 p.m. Eastern. "
+            "The Nasdaq slumped 2.6%."
+        )
+        sentences = split_sentences(text)
+        self.assertEqual(len(sentences), 2)
+        self.assertEqual(
+            sentences[0],
+            "The Dow fell 373 points, or 0.7%, as of 12:11 p.m. Eastern.",
+        )
+        self.assertEqual(sentences[1], "The Nasdaq slumped 2.6%.")
+
+    def test_other_dotted_initialisms_do_not_split(self):
+        for abbr in ["a.m.", "U.S.", "e.g.", "i.e."]:
+            text = f"It happened at {abbr} today. Next sentence."
+            sentences = split_sentences(text)
+            self.assertEqual(
+                len(sentences), 2,
+                f"{abbr!r} should not split: got {sentences!r}",
+            )
+            self.assertIn(abbr, sentences[0])
+
+    def test_capitalized_word_period_still_splits(self):
+        # A normal word ending a sentence (single trailing letter+period, not a
+        # dotted initialism) is a real boundary.
+        text = "He went home. She stayed."
+        self.assertEqual(split_sentences(text), ["He went home.", "She stayed."])
+
 
 if __name__ == "__main__":
     unittest.main()
