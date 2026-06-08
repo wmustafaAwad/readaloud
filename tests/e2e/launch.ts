@@ -29,13 +29,31 @@ const HEADED = process.env.HEADED === "1" || process.env.HEADED === "true";
 // window is shown.
 const invisibleArgs = HEADED ? [] : ["--headless=new"];
 
+// Audio playback during tests is silenced by muting the browser INSTANCE's
+// output via Chromium's --mute-audio. This affects only this test Chromium —
+// not your device volume, not your real Chrome, not other apps — and crucially
+// it does NOT stop playback: the media clock still advances and `ended` still
+// fires, so audio-dependent tests keep passing. You just don't hear it (the
+// headless suite plays audio with no window, which is otherwise eerie).
+//
+// Default: muted when headless (automated runs), audible when HEADED (you're
+// watching and may want to hear it). Override either way with MUTE=1 / MUTE=0.
+const muteEnv = process.env.MUTE;
+const MUTE =
+  muteEnv === "1" || muteEnv === "true"
+    ? true
+    : muteEnv === "0" || muteEnv === "false"
+      ? false
+      : !HEADED;
+const muteArgs = MUTE ? ["--mute-audio"] : [];
+
 /** Launch a plain browser (used by the pure-logic / AudioQueue unit tests).
  *  Autoplay is unblocked so <audio> plays without a user gesture; harmless for
  *  tests that don't use audio. */
 export function launchBrowser(extraArgs: string[] = []): Promise<Browser> {
   return chromium.launch({
     headless: false,
-    args: [...invisibleArgs, "--autoplay-policy=no-user-gesture-required", ...extraArgs],
+    args: [...invisibleArgs, ...muteArgs, "--autoplay-policy=no-user-gesture-required", ...extraArgs],
   });
 }
 
@@ -49,6 +67,7 @@ export function launchExtensionContext(
     headless: false,
     args: [
       ...invisibleArgs,
+      ...muteArgs,
       `--disable-extensions-except=${EXTENSION_DIR}`,
       `--load-extension=${EXTENSION_DIR}`,
       "--autoplay-policy=no-user-gesture-required",

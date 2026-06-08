@@ -77,6 +77,14 @@ URLs"** for the extension.
   - Runs **headless by default** (Chromium's new headless mode — no windows
     pop up, no focus stolen) while still exercising the MV3 extension and real
     `<audio>` playback. To watch a run in a real window, set `HEADED=1`:
-    `HEADED=1 npx playwright test speed_and_nav`. Launch config lives in
-    `tests/e2e/launch.ts`.
+    `HEADED=1 npx playwright test speed_and_nav`.
+  - **Audio is muted by default** in headless runs. The tests really do play
+    audio (it's how they verify playback), which is eerie with no window — so
+    the test Chromium is launched with `--mute-audio`, silencing **only that
+    browser instance** (not your device volume, real Chrome, or other apps).
+    Playback still progresses — `currentTime` advances and `ended` fires — so
+    tests pass; you just don't hear it. Default: muted when headless, audible
+    when `HEADED=1`. Force either way with `MUTE=1` (silent) or `MUTE=0` (hear
+    it), e.g. `MUTE=0 HEADED=1 npx playwright test speed_and_nav`.
+  - Launch config (headless + mute) lives in `tests/e2e/launch.ts`.
 - Sentence splitter (unittest): `.venv/bin/python tests/test_sentence_splitter.py`
