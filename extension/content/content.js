@@ -9,6 +9,8 @@
   let highlighter = null;
   let queue = null;
   let player = null;
+  let sequencer = null;          // reorders concurrent append streams into command order
+  let currentBlockIdx = 0;       // 0 = initial read; +1 per append
   const streamPorts = new Set(); // all live SSE ports (supports concurrent append streams)
   let activeStreams = 0;         // number of streams still generating
   let settingsCached = null;
@@ -182,6 +184,16 @@
     highlighter = new NS.Highlighter();
     highlighter.setStyles(settings.full_highlight, settings.word_highlight);
 
+    // The sequencer releases sentences to the highlighter + audio queue in
+    // strict command order even though append streams generate concurrently.
+    // Doing reconcile + enqueue together here, from the sequencer's single
+    // cursor, keeps the two word counters locked (no highlight/audio desync).
+    currentBlockIdx = 0;
+    sequencer = new NS.StreamSequencer((payload) => {
+      highlighter?.reconcileWithServerWords(payload.words || []);
+      queue?.enqueueSentence(payload.audio, payload.sampleRate, payload.words, payload.idx);
+    });
+
     const range = captureSelectionRange(text);
     if (range) {
       wrappedCount = highlighter.wrapRange(range);
@@ -246,8 +258,8 @@
 
     // Delegate the SSE fetch to the background service worker so it runs in the
     // extension's own origin. This keeps PNA happy on HTTPS pages and uses the
-    // extension's host_permissions instead of the page's.
-    openStream(`${settings.server_url}/tts/stream`, buildBody(text, settings));
+    // extension's host_permissions instead of the page's. Block 0 = initial read.
+    openStream(`${settings.server_url}/tts/stream`, buildBody(text, settings), 0);
   }
 
   function buildBody(text, settings) {
@@ -269,6 +281,12 @@
       return start({ text, settings });
     }
     stashSelection();
+    // This append is the next command block. Its DOM words are wrapped now (in
+    // command order, after the previous block's), and its stream is opened
+    // immediately so generation overlaps the in-flight block — but the
+    // sequencer holds this block's sentences back until the earlier block(s)
+    // are fully released, so playback + highlight stay in command order.
+    const blockIdx = ++currentBlockIdx;
     const range = captureSelectionRange(text);
     if (range) {
       // Continue the highlighter's wordList numbering for the new block.
@@ -282,7 +300,7 @@
     queue.reopenForAppend();
     player.setServerPhase("generating");
     player.setPlaybackPhase(queue.playbackPhase());
-    openStream(`${settings.server_url}/tts/stream`, buildBody(text, settings));
+    openStream(`${settings.server_url}/tts/stream`, buildBody(text, settings), blockIdx);
   }
 
   async function downloadMp3() {
@@ -335,18 +353,30 @@
   // track active streams in a set so an "Append ReadAloud" can run a second
   // stream concurrently with the first without tearing it down — end-of-stream
   // is only declared once the LAST active stream has finished.
-  function openStream(url, body) {
+  function openStream(url, body, blockIdx) {
     activeStreams += 1;
     let finished = false;
     let attempt = 0;
     let port = null;
+    // Per-stream sentence counter — server sentence idx resets to 0 per stream,
+    // so we number within-block ourselves and tag each sentence (block, within)
+    // for the sequencer.
+    const ctx = { blockIdx, within: 0 };
 
     const finishStream = () => {
       if (finished) return;
       finished = true;
       if (port) streamPorts.delete(port);
       activeStreams = Math.max(0, activeStreams - 1);
-      if (activeStreams === 0) {
+      // Signal block termination for ANY reason (done / error / disconnect /
+      // ack-timeout). This is the sequencer's gate signal: a block that ends
+      // abnormally must release whatever it produced and unblock later blocks
+      // rather than pinning them forever.
+      sequencer?.endBlock(blockIdx);
+      // Declare global end-of-stream only when every stream has finished AND the
+      // sequencer has drained — otherwise the player would report "done" while
+      // buffered (reordered) sentences are still waiting to be enqueued.
+      if (activeStreams === 0 && (sequencer ? sequencer.drained : true)) {
         queue?.markEndOfStream();
         if (queue) player?.setTotalEstimate(queue.totalScheduledDuration());
         player?.setServerPhase("generation_done");
@@ -368,7 +398,7 @@
         clearTimeout(ackTimer);
         if (msg?.kind === "sse") {
           if (msg.event === "done") finishStream();
-          else handleEvent({ event: msg.event, data: msg.data });
+          else handleEvent({ event: msg.event, data: msg.data }, ctx);
         } else if (msg?.kind === "error") {
           player?.setError(msg.message);
           finishStream();
@@ -408,8 +438,8 @@
 
   let firstSentenceSeen = false;
 
-  function handleEvent({ event, data }) {
-    console.log("[readaloud] SSE event:", event, data?.idx ?? data?.phase ?? "");
+  function handleEvent({ event, data }, ctx) {
+    console.log("[readaloud] SSE event:", event, data?.idx ?? data?.phase ?? "", "block", ctx?.blockIdx);
     if (event === "status") {
       // Only drive loading/ready before the first sentence of the CURRENT
       // block; mid-thread appends keep the phase on "generating".
@@ -422,10 +452,17 @@
       console.log("[readaloud]   decoded audio samples=", audio.length, "words=", data.words?.length);
       firstSentenceSeen = true;
       player?.setServerPhase("generating");
-      // Reconcile FIRST so the wordList indices match the audio queue's
-      // globalIdx counter for the words about to be enqueued.
-      highlighter?.reconcileWithServerWords(data.words || []);
-      queue?.enqueueSentence(audio, data.sample_rate, data.words, data.idx);
+      // Hand the sentence to the sequencer, tagged with its (block, within)
+      // position. The sequencer releases it — reconcile + enqueue together —
+      // only when it's this sentence's turn in command order. This both keeps
+      // audio in command order and keeps the highlighter's word indices locked
+      // to the audio queue's (a single release path advances both counters).
+      sequencer?.addSentence(ctx.blockIdx, ctx.within++, {
+        audio,
+        sampleRate: data.sample_rate,
+        words: data.words || [],
+        idx: data.idx,
+      });
     } else if (event === "error") {
       player?.setError(data?.message || "Unknown server error");
     }
@@ -480,9 +517,12 @@
     queue?.stop();
     player?.unmount();
     highlighter?.cleanup();
+    sequencer?.reset();
     queue = null;
     player = null;
     highlighter = null;
+    sequencer = null;
+    currentBlockIdx = 0;
     wrappedCount = 0;
     firstSentenceSeen = false;
   }
