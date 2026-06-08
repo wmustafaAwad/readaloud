@@ -58,6 +58,21 @@ test("AudioQueue: markEndOfStream stops isBuffering once audio is done", async (
   await page.addScriptTag({ path: AUDIO_QUEUE_JS });
 
   const result = await page.evaluate(async () => {
+    // Wait for real state transitions rather than sleeping fixed durations:
+    // <audio> playback lags the wall clock under load, so a fixed sleep can
+    // sample "past audio end" while the buffer is still playing — the exact
+    // cause of this test's historical flakiness. Throws on timeout (never
+    // returns false) so a transition that never happens fails loudly at the
+    // real site instead of as a confusing downstream assertion ~8 s later.
+    const waitUntil = async (fn: () => boolean, label: string, timeoutMs = 8000, stepMs = 20) => {
+      const t0 = performance.now();
+      while (performance.now() - t0 < timeoutMs) {
+        if (fn()) return;
+        await new Promise((r) => setTimeout(r, stepMs));
+      }
+      throw new Error("waitUntil timed out: " + label);
+    };
+
     const Q = window.__ReadAloud.AudioQueue;
     const q = new Q();
     await q.start();
@@ -67,18 +82,21 @@ test("AudioQueue: markEndOfStream stops isBuffering once audio is done", async (
     for (let i = 0; i < halfSec.length; i++) halfSec[i] = 0.01 * Math.sin(i * 0.01);
     q.enqueueSentence(halfSec, sr, [{ text: "x", start: 0, end: 0.5 }], 0);
 
-    // Mid-playback (~0.2 s in): buffering=false, finished=false.
-    await new Promise((r) => setTimeout(r, 200));
+    // Mid-playback (as soon as it actually starts): buffering=false, finished=false.
+    await waitUntil(() => q.currentTime() > 0, "playback started");
     const mid_buffering = q.isBuffering();
     const mid_finished  = q.isFinished?.() ?? false;
 
-    // Past audio end, stream still open -> buffering=true, finished=false.
-    await new Promise((r) => setTimeout(r, 600));
+    // Wait until the buffer finishes; stream still open -> buffering=true,
+    // finished=false.
+    await waitUntil(() => q.isBuffering(), "entered buffering");
     const before_mark_buffering = q.isBuffering();
     const before_mark_finished  = q.isFinished?.() ?? false;
 
+    // After end-of-stream is marked, the same finished buffer means
+    // finished=true and buffering=false — wait for that transition.
     q.markEndOfStream?.();
-    await new Promise((r) => setTimeout(r, 50));
+    await waitUntil(() => (q.isFinished?.() ?? false) && !q.isBuffering(), "finished after end-of-stream");
     const after_mark_buffering = q.isBuffering();
     const after_mark_finished  = q.isFinished?.() ?? false;
 

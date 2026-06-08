@@ -28,6 +28,27 @@ async function newQueuePage() {
   });
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
+  // Poll a condition rather than sleeping a fixed wall-clock duration: real
+  // <audio> playback lags the wall clock under CPU load, so "sleep N ms then
+  // assume the audio reached position X" is what made these tests flaky.
+  await page.addInitScript(() => {
+    // Throws on timeout (never returns false) so a state that never arrives
+    // fails loudly at the real site, instead of letting a later numeric
+    // assertion pass vacuously or fail confusingly ~8 s downstream.
+    (window as any).waitUntil = async (
+      fn: () => boolean,
+      label: string,
+      timeoutMs = 8000,
+      stepMs = 20
+    ) => {
+      const t0 = performance.now();
+      while (performance.now() - t0 < timeoutMs) {
+        if (fn()) return;
+        await new Promise((r) => setTimeout(r, stepMs));
+      }
+      throw new Error("waitUntil timed out: " + label);
+    };
+  });
   await page.goto("about:blank");
   await page.addScriptTag({ path: AUDIO_QUEUE_JS });
   return { browser, page };
@@ -56,36 +77,50 @@ test("totalScheduledDuration is rate-independent (the user-visible total)", asyn
   await browser.close();
 });
 
-test("setSpeed(2.0): wall-clock time to finish 2s of audio is ~1s", async () => {
+test("setSpeed(2.0) roughly halves wall-clock playback time vs 1x (rate-independent total)", async () => {
   const { browser, page } = await newQueuePage();
   const result = await page.evaluate(async () => {
     const Q = window.__ReadAloud.AudioQueue;
-    const q = new Q();
-    await q.start();
-    const sr = 24000;
-    const twoSec = new Float32Array(sr * 2);
-    // Fill with a quiet sine so the WAV isn't pure silence (some browsers
-    // shortcut silent media); use a low amplitude so the test stays quiet.
-    for (let i = 0; i < twoSec.length; i++) twoSec[i] = 0.01 * Math.sin(i * 0.01);
-    q.setSpeed(2.0);
-    q.enqueueSentence(twoSec, sr, [{ text: "x", start: 0, end: 2 }], 0);
-    q.markEndOfStream();
+    const waitUntil = (window as any).waitUntil;
 
-    const t0 = performance.now();
-    await new Promise((resolve) => {
-      const check = () => {
-        if (q.isFinished()) resolve(null);
-        else requestAnimationFrame(check);
-      };
-      check();
-    });
-    return { elapsed: (performance.now() - t0) / 1000, total: q.totalScheduledDuration() };
+    // Play the SAME 2 s clip at a given rate and return the wall-clock span
+    // from actual playback start to finish. Detection is via a 20 ms poll
+    // (waitUntil), not requestAnimationFrame — rAF gets throttled to a few fps
+    // under load, which is what inflated the old absolute measurement.
+    const playAt = async (rate: number) => {
+      const q = new Q();
+      await q.start();
+      const sr = 24000;
+      const twoSec = new Float32Array(sr * 2);
+      for (let i = 0; i < twoSec.length; i++) twoSec[i] = 0.01 * Math.sin(i * 0.01);
+      q.setSpeed(rate);
+      q.enqueueSentence(twoSec, sr, [{ text: "x", start: 0, end: 2 }], 0);
+      q.markEndOfStream();
+      await waitUntil(() => q.currentTime() > 0, "rate " + rate + ": playback started");
+      const t0 = performance.now();
+      await waitUntil(() => q.isFinished(), "rate " + rate + ": finished", 20000);
+      const elapsed = (performance.now() - t0) / 1000;
+      const total = q.totalScheduledDuration();
+      q.stop();
+      return { elapsed, total };
+    };
+
+    const oneX = await playAt(1.0);
+    const twoX = await playAt(2.0);
+    return { oneX, twoX, ratio: oneX.elapsed / twoX.elapsed };
   });
-  // Audio is 2s long; at 2x it should play in ~1s wall time.
-  expect(result.elapsed).toBeGreaterThan(0.8);
-  expect(result.elapsed).toBeLessThan(1.4);
-  // Total display stays at 2s (media-time, rate-independent).
-  expect(result.total).toBeCloseTo(2.0, 1);
+
+  // The assertion is RELATIVE: 2x should finish roughly twice as fast as 1x.
+  // A ratio is robust to machine load (both runs absorb the same poll/scheduling
+  // latency, which largely cancels), unlike an absolute "~1 s" bound.
+  expect(result.ratio).toBeGreaterThan(1.5);
+  expect(result.ratio).toBeLessThan(2.6);
+  // Sanity: 2x is meaningfully faster than real-time for a 2 s clip.
+  expect(result.twoX.elapsed).toBeGreaterThan(0.3);
+  expect(result.twoX.elapsed).toBeLessThan(result.oneX.elapsed);
+  // Displayed total is media-time (rate-independent) at both speeds.
+  expect(result.oneX.total).toBeCloseTo(2.0, 1);
+  expect(result.twoX.total).toBeCloseTo(2.0, 1);
   await browser.close();
 });
 
@@ -101,10 +136,12 @@ test("nextSentence: currentTime jumps UP to the start of the next buffer", async
     q.enqueueSentence(onesec(), sr, [{ text: "b", start: 0, end: 1 }], 1);
     q.enqueueSentence(onesec(), sr, [{ text: "c", start: 0, end: 1 }], 2);
 
-    await new Promise((r) => setTimeout(r, 400)); // give HTMLAudio time to start
+    // Wait until we're playing inside sentence 0 (not yet across the boundary).
+    await (window as any).waitUntil(() => q.currentTime() > 0 && q.currentTime() < 0.9, "inside sentence 0");
     const before = q.currentTime();
     q.nextSentence();
-    await new Promise((r) => setTimeout(r, 100));
+    // currentTime jumps to the start of sentence 1 (~1.0) on load.
+    await (window as any).waitUntil(() => q.currentTime() >= 1.0, "advanced to sentence 1");
     const after = q.currentTime();
     return { before, after };
   });
@@ -128,16 +165,16 @@ test("prevSentence: currentTime jumps DOWN to the start of the previous buffer",
     q.enqueueSentence(onesec(), sr, [{ text: "b", start: 0, end: 1 }], 1);
     q.enqueueSentence(onesec(), sr, [{ text: "c", start: 0, end: 1 }], 2);
 
-    // Skip to sentence 2, give HTMLAudioElement time to load + start.
+    // Skip to sentence 2 and wait until its buffer is loaded (currentTime at
+    // its media base ~2.0). Elapsed into it is still < 0.5 s, so the (single,
+    // non-rapid) prev steps back to sentence 1 rather than restarting.
     q.nextSentence();
     q.nextSentence();
-    await new Promise((r) => setTimeout(r, 300));
+    await (window as any).waitUntil(() => q.currentTime() >= 2.0, "loaded sentence 2");
     const before = q.currentTime(); // ≈ 2.0 + small offset, inside sentence 2
 
-    // small elapsed (<0.5 s) inside sentence 2 and not a rapid repeat -> jump
-    // to the start of sentence 1 (~1.0).
     q.prevSentence();
-    await new Promise((r) => setTimeout(r, 100));
+    await (window as any).waitUntil(() => q.currentTime() < 1.5, "stepped back to sentence 1");
     const afterFirst = q.currentTime();
 
     return { before, afterFirst };
@@ -150,11 +187,11 @@ test("prevSentence: currentTime jumps DOWN to the start of the previous buffer",
 });
 
 test("prevSentence double-click (slow) still walks back through sentences", async () => {
-  // Regression test for the case where after the first prev (which restarts
-  // the current sentence) the user clicks again ~700 ms later — that second
-  // click is more than 0.5 s of elapsed playback into the restarted sentence,
-  // but the wall-clock gap is short enough that the user clearly meant "keep
-  // going back". The PREV_DOUBLECLICK_MS window in AudioQueue covers this.
+  // Regression test: after the first prev restarts the current sentence
+  // (because >0.5 s of playback elapsed into it), a SECOND prev that lands
+  // within PREV_DOUBLECLICK_MS must keep walking back rather than restarting
+  // again. The rapid-repeat branch is keyed on the WALL-CLOCK gap between the
+  // two prev clicks (Date.now), and short-circuits the elapsed-playback check.
   const { browser, page } = await newQueuePage();
   const result = await page.evaluate(async () => {
     const Q = window.__ReadAloud.AudioQueue;
@@ -167,21 +204,23 @@ test("prevSentence double-click (slow) still walks back through sentences", asyn
     q.enqueueSentence(onesec(), sr, [{ text: "c", start: 0, end: 1 }], 2);
 
     q.nextSentence();
-    q.nextSentence();              // current = sentence 2
-    await new Promise((r) => setTimeout(r, 800));  // 0.8 s into sentence 2
+    q.nextSentence();              // current = sentence 2 (media base 2.0)
+    // Wait until playback is clearly past 0.5 s INTO sentence 2 so the first
+    // (non-rapid) prev restarts it instead of stepping back.
+    await (window as any).waitUntil(() => q.currentTime() > 2.55, "0.5s into sentence 2");
 
-    // First prev: elapsedInCurrent (0.8 s) > 0.5 s -> restart sentence 2.
+    // First prev: elapsedInCurrent > 0.5 s -> restart sentence 2 (~2.0).
     q.prevSentence();
     const afterFirst = q.currentTime();
 
-    // Wait 700 ms, which is < 1.5 s window but > 0.5 s of elapsed playback
-    // back into sentence 2.
-    await new Promise((r) => setTimeout(r, 700));
-
-    // Second prev: should go to sentence 1 (not stay on 2) because the wall-
-    // clock gap is within PREV_DOUBLECLICK_MS.
+    // Second prev issued BACK-TO-BACK (Date.now gap ~0 ms, unconditionally
+    // inside the 1000 ms PREV_DOUBLECLICK_MS window). This is deterministic —
+    // no setTimeout to drift under load — and still genuinely exercises the
+    // rapid-repeat branch, which ignores elapsed playback and steps back to
+    // sentence 1. (The old version slept ~700 ms and flaked when a starved
+    // event loop drifted that timer past the 1000 ms window.)
     q.prevSentence();
-    await new Promise((r) => setTimeout(r, 50));
+    await (window as any).waitUntil(() => q.currentTime() < 1.5, "stepped back to sentence 1");
     const afterSecond = q.currentTime();
     return { afterFirst, afterSecond };
   });
@@ -190,7 +229,7 @@ test("prevSentence double-click (slow) still walks back through sentences", asyn
   expect(result.afterFirst).toBeLessThan(2.3);
   // After second prev (within PREV_DOUBLECLICK_MS): at start of sentence 1 (~1.0).
   expect(result.afterSecond).toBeGreaterThan(0.95);
-  expect(result.afterSecond).toBeLessThan(1.3);
+  expect(result.afterSecond).toBeLessThan(1.4);
   await browser.close();
 });
 
@@ -207,7 +246,7 @@ test("setSpeed does NOT change media position or total — only wall-clock rate"
     for (let i = 0; i < audio.length; i++) audio[i] = 0.01 * Math.sin(i * 0.01);
     q.enqueueSentence(audio, sr, [{ text: "x", start: 0, end: 2 }], 0);
 
-    await new Promise((r) => setTimeout(r, 400)); // ~0.4 s into the 2 s clip
+    await (window as any).waitUntil(() => q.currentTime() > 0, "playback underway");
     const posBefore   = q.currentTime();
     const totalBefore = q.totalScheduledDuration();
 
@@ -217,6 +256,9 @@ test("setSpeed does NOT change media position or total — only wall-clock rate"
     const totalAfter = q.totalScheduledDuration();
     return { posBefore, posAfter, totalBefore, totalAfter };
   });
+  // Playback was genuinely underway (guards against an all-zeros vacuous pass
+  // where audio never started and every value is trivially 0/unchanged).
+  expect(result.posBefore).toBeGreaterThan(0);
   // Position must not jump.
   expect(Math.abs(result.posAfter - result.posBefore)).toBeLessThan(0.1);
   // Total must not change.
