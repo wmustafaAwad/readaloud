@@ -4,6 +4,7 @@
 // has finished — i.e. during buffering.
 
 import { test, expect, chromium } from "@playwright/test";
+import { launchBrowser, launchExtensionContext } from "./launch";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -13,10 +14,7 @@ const REPO = path.resolve(__dirname, "../..");
 const AUDIO_QUEUE_JS = path.join(REPO, "extension/content/audio_queue.js");
 
 test("AudioQueue: currentTime freezes once scheduled audio ends (buffering)", async () => {
-  const browser = await chromium.launch({
-    headless: false,
-    args: ["--autoplay-policy=no-user-gesture-required"],
-  });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.goto("about:blank");

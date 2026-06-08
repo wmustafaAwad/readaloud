@@ -15,6 +15,7 @@
 //       map to the SAME "→" DOM range.
 
 import { test, expect, chromium } from "@playwright/test";
+import { launchBrowser, launchExtensionContext } from "./launch";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,7 +25,7 @@ const REPO = path.resolve(__dirname, "../..");
 const HL = path.join(REPO, "extension/content/highlighter.js");
 
 test("Highlighter: symbol token absorbs the Kokoro-emitted '→' token", async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.setContent(`<html><body><p id="t">Read 02 → 06 then.</p></body></html>`);
@@ -79,7 +80,7 @@ test("Highlighter: symbol token absorbs the Kokoro-emitted '→' token", async (
 });
 
 test("Highlighter: one DOM symbol absorbs MULTIPLE server tokens (hypothetical '→' → right,arrow expansion)", async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.setContent(`<html><body><p id="t">Read 02 → 06 then.</p></body></html>`);

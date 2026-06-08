@@ -9,6 +9,7 @@
 // Highlight's range set as setActive(idx) is called.
 
 import { test, expect, chromium } from "@playwright/test";
+import { launchBrowser, launchExtensionContext } from "./launch";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,7 +19,7 @@ const REPO = path.resolve(__dirname, "../..");
 const HIGHLIGHTER_JS = path.join(REPO, "extension/content/highlighter.js");
 
 test("contentEditable: wrapRange does not mutate the document", async () => {
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.setContent(`
@@ -70,7 +71,7 @@ test("contentEditable: wrapRange does not mutate the document", async () => {
 });
 
 test("contentEditable: setActive(idx) moves the highlighted range correctly", async () => {
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.setContent(`
@@ -119,7 +120,7 @@ test("contentEditable: setActive(idx) moves the highlighted range correctly", as
 });
 
 test("contentEditable: cleanup unregisters highlights and removes injected style", async () => {
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.setContent(`
@@ -163,7 +164,7 @@ test("Non-editable surface also uses css-highlight (no DOM mutation anywhere)", 
   // We use the CSS Custom Highlight API on ALL surfaces now — not just
   // editable ones — so the highlight survives React/SPA re-renders (X/Twitter
   // etc.). A plain <p> must therefore also stay unmutated.
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.setContent(`

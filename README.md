@@ -74,4 +74,9 @@ URLs"** for the extension.
 ## Tests
 
 - End-to-end (Playwright): `cd tests/e2e && npx playwright test`
+  - Runs **headless by default** (Chromium's new headless mode — no windows
+    pop up, no focus stolen) while still exercising the MV3 extension and real
+    `<audio>` playback. To watch a run in a real window, set `HEADED=1`:
+    `HEADED=1 npx playwright test speed_and_nav`. Launch config lives in
+    `tests/e2e/launch.ts`.
 - Sentence splitter (unittest): `.venv/bin/python tests/test_sentence_splitter.py`

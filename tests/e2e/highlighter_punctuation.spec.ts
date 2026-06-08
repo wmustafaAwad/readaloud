@@ -10,6 +10,7 @@
 // speaking but no DOM entry was lit; fixed in the symbol-as-first-class change.)
 
 import { test, expect, chromium } from "@playwright/test";
+import { launchBrowser, launchExtensionContext } from "./launch";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,7 +20,7 @@ const REPO = path.resolve(__dirname, "../..");
 const HIGHLIGHTER_JS = path.join(REPO, "extension/content/highlighter.js");
 
 test("Highlighter: every non-whitespace source token is wrapped (alpha + symbol)", async () => {
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
 
@@ -75,7 +76,7 @@ test("Highlighter: a range INSIDE a single text node still wraps words", async (
   // (a plain paragraph with no child elements — common on X, Wikipedia body
   // paragraphs, etc.), a TreeWalker rooted at it yields nothing and we'd wrap
   // ZERO words. collectTextNodes must handle the text-node case directly.
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.setContent(`<html><body><p id="target">alpha beta gamma delta</p></body></html>`);
@@ -104,7 +105,7 @@ test("Highlighter: a range INSIDE a single text node still wraps words", async (
 });
 
 test("Highlighter: a standalone bracket in its own text node is wrapped as a symbol", async () => {
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
 

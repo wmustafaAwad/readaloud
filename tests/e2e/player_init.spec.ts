@@ -5,6 +5,7 @@
 // here.
 
 import { test, expect, chromium } from "@playwright/test";
+import { launchBrowser, launchExtensionContext } from "./launch";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,7 +15,7 @@ const REPO = path.resolve(__dirname, "../..");
 const PLAYER_JS = path.join(REPO, "extension/content/player.js");
 
 test("Player reflects initialSpeed and initialVolume in its controls", async () => {
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.setContent("<html><body></body></html>");
@@ -41,7 +42,7 @@ test("Player reflects initialSpeed and initialVolume in its controls", async () 
 });
 
 test("Player falls back to defaults when no initial values are provided", async () => {
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.setContent("<html><body></body></html>");
@@ -65,7 +66,7 @@ test("Player falls back to defaults when no initial values are provided", async 
 });
 
 test("Player snaps an off-step initialSpeed to the nearest dropdown option", async () => {
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.setContent("<html><body></body></html>");

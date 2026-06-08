@@ -12,6 +12,7 @@
 //   6. leaves the document content byte-identical.
 
 import { test, expect, chromium } from "@playwright/test";
+import { launchBrowser, launchExtensionContext } from "./launch";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -37,7 +38,7 @@ const TWEET_HTML = `
 </body></html>`;
 
 async function setup() {
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.setContent(TWEET_HTML);

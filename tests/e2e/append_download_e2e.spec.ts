@@ -8,6 +8,7 @@
 //     a valid MP3 frame sync.
 
 import { test, expect, chromium } from "@playwright/test";
+import { launchBrowser, launchExtensionContext } from "./launch";
 import path from "node:path";
 import { spawn, ChildProcessByStdio } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -39,17 +40,7 @@ test.afterAll(() => { if (server) server.kill("SIGTERM"); });
 
 test("Wikipedia: read, append, then download combined MP3", async () => {
   const profile = path.join("/tmp", "readaloud-appenddl-" + Date.now());
-  const ctx = await chromium.launchPersistentContext(profile, {
-    headless: false,
-    args: [
-      `--disable-extensions-except=${EXT}`,
-      `--load-extension=${EXT}`,
-      "--autoplay-policy=no-user-gesture-required",
-      "--disable-features=BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessSendPreflights",
-      "--no-first-run",
-      "--no-default-browser-check",
-    ],
-  });
+  const ctx = await launchExtensionContext(profile);
   let sw = ctx.serviceWorkers()[0];
   if (!sw) sw = await ctx.waitForEvent("serviceworker", { timeout: 15_000 });
 

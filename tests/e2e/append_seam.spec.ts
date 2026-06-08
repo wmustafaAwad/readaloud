@@ -11,6 +11,7 @@
 // agree. No queue.start() → no real <audio>/RAF, so it's fully deterministic.
 
 import { test, expect, chromium } from "@playwright/test";
+import { launchBrowser, launchExtensionContext } from "./launch";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,7 +23,7 @@ const AUDIO_QUEUE_JS = path.join(REPO, "extension/content/audio_queue.js");
 const SEQ_JS = path.join(REPO, "extension/content/stream_sequencer.js");
 
 test("seam: highlight index stays locked to audio index across an out-of-order append", async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchBrowser();
   const page = await (await browser.newContext()).newPage();
   // Block A is one paragraph, block B another — wrapped in command order.
   await page.setContent(`

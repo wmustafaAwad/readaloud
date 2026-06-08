@@ -6,6 +6,7 @@
 // the index space must match what the audio queue would assign.
 
 import { test, expect, chromium } from "@playwright/test";
+import { launchBrowser, launchExtensionContext } from "./launch";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -15,7 +16,7 @@ const REPO = path.resolve(__dirname, "../..");
 const HIGHLIGHTER_JS = path.join(REPO, "extension/content/highlighter.js");
 
 test("Highlighter.reconcileWithServerWords drops alpha extras the server didn't emit", async () => {
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
 
@@ -71,7 +72,7 @@ test("Highlighter.reconcileWithServerWords keeps active highlight pointing at th
   // setActive(2) for the server's 3rd word ("gamma") must highlight the
   // "gamma" range — not the "GARBAGE" that wrapRange originally assigned
   // globalIdx 2 to.
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.setContent(`
@@ -109,7 +110,7 @@ test("Highlighter.reconcileWithServerWords: an unmatched alpha server word leave
   // subsequent matches — beta is unmatched, but gamma still gets server idx 2
   // and delta still gets idx 3. (When a symbol is present, that symbol absorbs
   // — see highlighter_symbols.spec.ts. Here we test the no-symbol fallback.)
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.setContent(`<html><body><p id="target">alpha gamma delta</p></body></html>`);
@@ -148,7 +149,7 @@ test("Highlighter.reconcileWithServerWords is incremental across batches", async
   // Server delivers words sentence-by-sentence. The reconciler must keep its
   // cursor across calls so the second batch resumes where the first left off,
   // and any drops in batch 2 must renumber the WHOLE wordList consistently.
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.setContent(`

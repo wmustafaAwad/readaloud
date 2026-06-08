@@ -10,6 +10,7 @@
 // into the middle of the previous block's audio and scrambles the word indices.
 
 import { test, expect, chromium } from "@playwright/test";
+import { launchBrowser, launchExtensionContext } from "./launch";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,7 +20,7 @@ const REPO = path.resolve(__dirname, "../..");
 const SEQ_JS = path.join(REPO, "extension/content/stream_sequencer.js");
 
 async function withSequencer() {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchBrowser();
   const page = await (await browser.newContext()).newPage();
   await page.setContent("<html><body></body></html>");
   await page.addScriptTag({ path: SEQ_JS });

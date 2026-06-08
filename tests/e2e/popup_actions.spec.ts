@@ -16,6 +16,7 @@
 // toolbar icon, click Read aloud — player should appear).
 
 import { test, expect, chromium } from "@playwright/test";
+import { launchBrowser, launchExtensionContext } from "./launch";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,15 +26,7 @@ const EXT = path.resolve(__dirname, "../../extension");
 
 async function loadExtension() {
   const profile = path.join("/tmp", "readaloud-popup-profile-" + Date.now());
-  const ctx = await chromium.launchPersistentContext(profile, {
-    headless: false,
-    args: [
-      `--disable-extensions-except=${EXT}`,
-      `--load-extension=${EXT}`,
-      "--no-first-run",
-      "--no-default-browser-check",
-    ],
-  });
+  const ctx = await launchExtensionContext(profile);
   let sw = ctx.serviceWorkers()[0];
   if (!sw) sw = await ctx.waitForEvent("serviceworker", { timeout: 15_000 });
   const extId = sw.url().split("/")[2];

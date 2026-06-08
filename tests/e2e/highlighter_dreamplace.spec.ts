@@ -6,6 +6,7 @@
 // (including its <code> styling) and polls CSS.highlights as audio plays.
 
 import { test, expect, chromium } from "@playwright/test";
+import { launchBrowser, launchExtensionContext } from "./launch";
 import path from "node:path";
 import { spawn, ChildProcessByStdio } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -48,16 +49,7 @@ const FIXTURE = `
 test("live: every read word lights up — including 2.0.0 and symbols", async () => {
   test.setTimeout(180_000);
   const profile = path.join("/tmp", "readaloud-dreamplace-" + Date.now());
-  const ctx = await chromium.launchPersistentContext(profile, {
-    headless: false,
-    args: [
-      `--disable-extensions-except=${EXT}`,
-      `--load-extension=${EXT}`,
-      "--autoplay-policy=no-user-gesture-required",
-      "--disable-features=BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessSendPreflights",
-      "--no-first-run", "--no-default-browser-check",
-    ],
-  });
+  const ctx = await launchExtensionContext(profile);
   let sw = ctx.serviceWorkers()[0];
   if (!sw) sw = await ctx.waitForEvent("serviceworker", { timeout: 15_000 });
 

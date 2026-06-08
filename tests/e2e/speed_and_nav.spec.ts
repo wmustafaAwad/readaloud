@@ -13,6 +13,7 @@
 // assert playbackRate threads through correctly).
 
 import { test, expect, chromium } from "@playwright/test";
+import { launchBrowser, launchExtensionContext } from "./launch";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,10 +23,7 @@ const REPO = path.resolve(__dirname, "../..");
 const AUDIO_QUEUE_JS = path.join(REPO, "extension/content/audio_queue.js");
 
 async function newQueuePage() {
-  const browser = await chromium.launch({
-    headless: false,
-    args: ["--autoplay-policy=no-user-gesture-required"],
-  });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   // Poll a condition rather than sleeping a fixed wall-clock duration: real

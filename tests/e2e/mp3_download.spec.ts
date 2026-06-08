@@ -3,6 +3,7 @@
 // (0xFF 0xEx) and be non-trivially sized.
 
 import { test, expect, chromium } from "@playwright/test";
+import { launchBrowser, launchExtensionContext } from "./launch";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,7 +15,7 @@ const MP3_JS = path.join(REPO, "extension/content/mp3.js");
 const AUDIO_QUEUE_JS = path.join(REPO, "extension/content/audio_queue.js");
 
 test("encodeMp3 produces a valid MP3 stream from PCM", async () => {
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const page = await (await browser.newContext()).newPage();
   await page.goto("about:blank");
   await page.addScriptTag({ path: LAME_JS });
@@ -36,7 +37,7 @@ test("encodeMp3 produces a valid MP3 stream from PCM", async () => {
 });
 
 test("encodeMp3 throws a clear error when lamejs is absent", async () => {
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const page = await (await browser.newContext()).newPage();
   await page.goto("about:blank");
   await page.addScriptTag({ path: MP3_JS }); // NOT loading lamejs
@@ -54,10 +55,7 @@ test("encodeMp3 throws a clear error when lamejs is absent", async () => {
 });
 
 test("AudioQueue.getAllSamples concatenates retained PCM in buffer order", async () => {
-  const browser = await chromium.launch({
-    headless: false,
-    args: ["--autoplay-policy=no-user-gesture-required"],
-  });
+  const browser = await launchBrowser();
   const page = await (await browser.newContext()).newPage();
   await page.goto("about:blank");
   await page.addScriptTag({ path: AUDIO_QUEUE_JS });

@@ -1,4 +1,5 @@
 import { test, expect, chromium } from "@playwright/test";
+import { launchBrowser, launchExtensionContext } from "./launch";
 import path from "node:path";
 import { spawn, ChildProcessByStdio } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -63,17 +64,7 @@ test.afterAll(() => {
 test("ReadAloud on Wikipedia: player appears and word highlights", async () => {
   const profile = path.join(REPO, "/tmp/readaloud-pw-profile-" + Date.now());
 
-  const ctx = await chromium.launchPersistentContext(profile, {
-    headless: false,
-    args: [
-      `--disable-extensions-except=${EXT}`,
-      `--load-extension=${EXT}`,
-      "--autoplay-policy=no-user-gesture-required",
-      "--disable-features=BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessSendPreflights",
-      "--no-first-run",
-      "--no-default-browser-check",
-    ],
-  });
+  const ctx = await launchExtensionContext(profile);
 
   // Wait for the service worker to register.
   let sw = ctx.serviceWorkers()[0];

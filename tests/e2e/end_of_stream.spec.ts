@@ -8,6 +8,7 @@
 //      audio duration (no estimated_minutes_left component).
 
 import { test, expect, chromium } from "@playwright/test";
+import { launchBrowser, launchExtensionContext } from "./launch";
 import path from "node:path";
 import { spawn, ChildProcessByStdio } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -48,10 +49,7 @@ test.afterAll(() => { if (server) server.kill("SIGTERM"); });
 // Unit test: AudioQueue's end-of-stream semantics
 // ---------------------------------------------------------------------------
 test("AudioQueue: markEndOfStream stops isBuffering once audio is done", async () => {
-  const browser = await chromium.launch({
-    headless: false,
-    args: ["--autoplay-policy=no-user-gesture-required"],
-  });
+  const browser = await launchBrowser();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   await page.goto("about:blank");
@@ -123,17 +121,7 @@ test("AudioQueue: markEndOfStream stops isBuffering once audio is done", async (
 // ---------------------------------------------------------------------------
 test("Extension: after SSE 'done', no 'Buffering' and total time is exact", async () => {
   const profile = path.join("/tmp", "readaloud-eos-profile-" + Date.now());
-  const ctx = await chromium.launchPersistentContext(profile, {
-    headless: false,
-    args: [
-      `--disable-extensions-except=${EXT}`,
-      `--load-extension=${EXT}`,
-      "--autoplay-policy=no-user-gesture-required",
-      "--disable-features=BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessSendPreflights",
-      "--no-first-run",
-      "--no-default-browser-check",
-    ],
-  });
+  const ctx = await launchExtensionContext(profile);
 
   let sw = ctx.serviceWorkers()[0];
   if (!sw) sw = await ctx.waitForEvent("serviceworker", { timeout: 15_000 });

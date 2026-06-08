@@ -12,6 +12,7 @@
 // no reconcile gaps.
 
 import { test, expect, chromium } from "@playwright/test";
+import { launchBrowser, launchExtensionContext } from "./launch";
 import path from "node:path";
 import { spawn, ChildProcessByStdio } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -51,16 +52,7 @@ test.afterAll(() => { if (server) server.kill("SIGTERM"); });
 test("live AP article: 12:11 p.m. Eastern reads in one sentence and highlight stays in sync", async () => {
   test.setTimeout(180_000);
   const profile = path.join("/tmp", "readaloud-ap-" + Date.now());
-  const ctx = await chromium.launchPersistentContext(profile, {
-    headless: false,
-    args: [
-      `--disable-extensions-except=${EXT}`,
-      `--load-extension=${EXT}`,
-      "--autoplay-policy=no-user-gesture-required",
-      "--disable-features=BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessSendPreflights",
-      "--no-first-run", "--no-default-browser-check",
-    ],
-  });
+  const ctx = await launchExtensionContext(profile);
   let sw = ctx.serviceWorkers()[0];
   if (!sw) sw = await ctx.waitForEvent("serviceworker", { timeout: 15_000 });
 

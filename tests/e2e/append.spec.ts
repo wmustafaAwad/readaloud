@@ -6,6 +6,7 @@
 //     wordList still aligns 1:1 with the audio queue's word indices.
 
 import { test, expect, chromium } from "@playwright/test";
+import { launchBrowser, launchExtensionContext } from "./launch";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -16,10 +17,7 @@ const AUDIO_QUEUE_JS = path.join(REPO, "extension/content/audio_queue.js");
 const HIGHLIGHTER_JS = path.join(REPO, "extension/content/highlighter.js");
 
 test("AudioQueue: reopenForAppend clears endOfStream", async () => {
-  const browser = await chromium.launch({
-    headless: false,
-    args: ["--autoplay-policy=no-user-gesture-required"],
-  });
+  const browser = await launchBrowser();
   const page = await (await browser.newContext()).newPage();
   await page.goto("about:blank");
   await page.addScriptTag({ path: AUDIO_QUEUE_JS });
@@ -40,10 +38,7 @@ test("AudioQueue: reopenForAppend clears endOfStream", async () => {
 });
 
 test("AudioQueue: a buffer appended after the queue finished auto-resumes playback", async () => {
-  const browser = await chromium.launch({
-    headless: false,
-    args: ["--autoplay-policy=no-user-gesture-required"],
-  });
+  const browser = await launchBrowser();
   const page = await (await browser.newContext()).newPage();
   await page.goto("about:blank");
   await page.addScriptTag({ path: AUDIO_QUEUE_JS });
@@ -92,7 +87,7 @@ test("AudioQueue: a buffer appended after the queue finished auto-resumes playba
 });
 
 test("Highlighter.appendRange + reconcile: server idxs continue contiguously across blocks", async () => {
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const page = await (await browser.newContext()).newPage();
   await page.setContent(`
 <html><body>
@@ -142,7 +137,7 @@ test("Highlighter.appendRange + reconcile: server idxs continue contiguously acr
 });
 
 test("Highlighter: setActive on an appended word highlights the right one", async () => {
-  const browser = await chromium.launch({ headless: false });
+  const browser = await launchBrowser();
   const page = await (await browser.newContext()).newPage();
   await page.setContent(`
 <html><body>
