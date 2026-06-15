@@ -64,6 +64,19 @@ let _offscreenPort = null;
 let _portWaiters = [];
 let _audioOwner = null; // { tabId, sessionId } — the single active read
 
+// The MV3 service worker is evicted after ~30s idle, wiping in-memory state.
+// Persist the playback owner in session storage so that after the SW restarts
+// (woken by the offscreen doc reconnecting its port), it can still relay the
+// offscreen's clock events to the owning tab — otherwise the elapsed time
+// overshoots the total and never reaches "playback done".
+chrome.storage.session.get("raAudioOwner").then((r) => {
+  if (r && r.raAudioOwner && !_audioOwner) _audioOwner = r.raAudioOwner;
+}).catch(() => {});
+function setAudioOwner(owner) {
+  _audioOwner = owner;
+  try { chrome.storage.session.set({ raAudioOwner: owner }); } catch (_) {}
+}
+
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== "ra-audio-offscreen") return;
   _offscreenPort = port;
@@ -92,7 +105,7 @@ async function routeAudioCommand(cmd, senderTabId) {
     if (_audioOwner && _audioOwner.tabId !== senderTabId) {
       chrome.tabs.sendMessage(_audioOwner.tabId, { cmd: "stop" }).catch(() => {});
     }
-    _audioOwner = { tabId: senderTabId, sessionId: cmd.sessionId };
+    setAudioOwner({ tabId: senderTabId, sessionId: cmd.sessionId });
   }
   const port = await getOffscreenPort();
   try { port.postMessage(cmd); } catch (_) {}
@@ -104,7 +117,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     if (_offscreenPort) {
       try { _offscreenPort.postMessage({ type: "ra-audio:stop", sessionId: _audioOwner.sessionId }); } catch (_) {}
     }
-    _audioOwner = null;
+    setAudioOwner(null);
   }
 });
 
@@ -222,16 +235,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  // Lazily inject the vendored lamejs MP3 encoder into the requesting tab.
-  // Kept out of the always-injected content scripts (it's ~150 KB) and loaded
-  // only when the user first clicks Download.
-  if (msg?.cmd === "inject_lame" && sender.tab?.id) {
-    chrome.scripting
-      .executeScript({ target: { tabId: sender.tab.id }, files: ["vendor/lame.min.js"] })
-      .then(() => sendResponse({ ok: true }))
-      .catch((e) => sendResponse({ ok: false, error: String(e) }));
-    return true;
-  }
+  // (MP3 encoding now happens in the offscreen document, where lamejs is
+  // loaded — no page-side lamejs injection needed.)
 });
 
 // SSE proxy: the content script connects to this port and asks us to fetch the

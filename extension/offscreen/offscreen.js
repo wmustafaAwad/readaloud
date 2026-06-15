@@ -98,6 +98,10 @@
     const t = msg.type;
     if (t === "ra-audio:reset") {
       newQueue(msg.sessionId);
+      // Apply initial rate/volume BEFORE starting so playback begins at the
+      // user's chosen speed (fixes "starts at 1x despite UI showing 1.5x").
+      if (typeof msg.rate === "number") queue.setSpeed(msg.rate);
+      if (typeof msg.volume === "number") queue.setVolume(msg.volume);
       queue.start();
       startClock();
       emitClock();

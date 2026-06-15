@@ -71,3 +71,21 @@ test("AudioQueueProxy drops stale-session host messages", async () => {
   expect(r.total).toBe(0);     // unchanged — stale message ignored
   expect(r.phase).toBe("idle");
 });
+
+test("AudioQueueProxy surfaces a host error via onError", async () => {
+  const { browser, page } = await withProxy();
+  const r = await page.evaluate(() => {
+    const NS = (window as any).__ReadAloud;
+    let handler: any = null;
+    const transport = { send: () => {}, onMessage: (h: any) => { handler = h; } };
+    const q = new NS.AudioQueueProxy(transport, "sess-1");
+    let got: string | null = null;
+    q.onError = (msg: string) => { got = msg; };
+    handler({ type: "ra-audio:error", sessionId: "sess-1", message: "Audio could not be played on this page." });
+    // A stale-session error must be ignored.
+    handler({ type: "ra-audio:error", sessionId: "OTHER", message: "ignored" });
+    return { got };
+  });
+  await browser.close();
+  expect(r.got).toBe("Audio could not be played on this page.");
+});

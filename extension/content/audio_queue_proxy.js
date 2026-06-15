@@ -18,6 +18,7 @@
       this._activeIdx = -1;   // last active word idx reported by the host
       this._phase = "idle";
       this._rate = 1;
+      this._volume = 1;
       this.endOfStream = false;
       this.onWordAdvance = null;
       this.onAutoplayBlocked = null;
@@ -30,7 +31,10 @@
     _send(type, extra) { this._t.send({ type, sessionId: this._sid, ...(extra || {}) }); }
 
     async start() {
-      this._send("ra-audio:reset");
+      // Carry the initial rate/volume in the reset so the offscreen applies
+      // them atomically on queue creation — order-independent, unlike separate
+      // setSpeed/setVolume commands that may arrive before the queue exists.
+      this._send("ra-audio:reset", { rate: this._rate, volume: this._volume });
       this._pumpLoop();
     }
 
@@ -53,7 +57,7 @@
     }
 
     setSpeed(r) { this._rate = r; this._send("ra-audio:setSpeed", { rate: r }); }
-    setVolume(v) { this._send("ra-audio:setVolume", { volume: v }); }
+    setVolume(v) { this._volume = v; this._send("ra-audio:setVolume", { volume: v }); }
     pause() { this._send("ra-audio:pause"); }
     resume() { this._send("ra-audio:play"); }
     prevSentence() { this._send("ra-audio:prev"); }
@@ -82,10 +86,10 @@
     _onHostMessage(m) {
       if (!m || m.sessionId !== this._sid) return; // drop stale-session messages
       if (m.type === "ra-audio:clock") {
-        this._clock.update({ mediaPos: m.mediaPos, rate: m.rate, phase: m.phase, stamp: m.stamp });
+        if (typeof m.total === "number") this._total = m.total;
+        this._clock.update({ mediaPos: m.mediaPos, rate: m.rate, phase: m.phase, stamp: m.stamp, total: m.total });
         this._phase = m.phase;
         this._activeIdx = m.activeIdx;
-        if (typeof m.total === "number") this._total = m.total;
       } else if (m.type === "ra-audio:autoplay-blocked") {
         this.onAutoplayBlocked?.();
       } else if (m.type === "ra-audio:error") {
