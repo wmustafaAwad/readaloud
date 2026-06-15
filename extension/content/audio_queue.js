@@ -182,12 +182,16 @@
      *  place, so highlight indices don't shift; that sentence just isn't heard.
      *  Assigning a new src clears the element's error state and reloads. */
     _onAudioError() {
-      const code = this._audio && this._audio.error ? this._audio.error.code : "?";
+      // Ignore spurious 'error' events with no current buffer (e.g. src cleared
+      // on stop) or no real MediaError — they're teardown noise, not an
+      // undecodable buffer.
+      if (this._currentBufferIdx < 0) return;
+      const code = this._audio && this._audio.error ? this._audio.error.code : null;
+      if (code == null) return;
       console.warn(
         "[readaloud] <audio> error on buffer", this._currentBufferIdx,
         "(MediaError", code + ") — skipping to next"
       );
-      if (this._currentBufferIdx < 0) return;
       const next = this._currentBufferIdx + 1;
       if (next < this._buffers.length) {
         this._loadBuffer(next);

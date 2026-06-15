@@ -350,8 +350,10 @@
         }
 
         // Truly orphaned server token (an alpha word with no DOM word and no
-        // symbol in range). Leaves a brief dark gap, but doesn't desync.
-        console.warn(
+        // symbol in range). Leaves a brief dark gap, but doesn't desync. This
+        // is EXPECTED on complex pages (selection vs. server tokenization
+        // differences), so it's a debug log, not a warning.
+        console.debug(
           "[readaloud] reconcile: server word",
           JSON.stringify(sw.text),
           "(idx " + serverIdx + ") has no DOM match"
