@@ -334,11 +334,15 @@
     if (!queue) return;
     try {
       // The PCM lives in the offscreen host; it encodes the MP3 there (where
-      // lamejs is loaded) and returns the (much smaller) MP3 bytes. The MP3
-      // download is a navigation, not a media load, so page CSP doesn't block it.
-      const { mp3 } = await queue.getMp3();
-      if (!mp3 || mp3.byteLength === 0) { player?.setError("Nothing to download yet."); return; }
-      const blob = new Blob([mp3], { type: "audio/mpeg" });
+      // lamejs is loaded) and returns it as base64. The MP3 download is a
+      // navigation, not a media load, so page CSP doesn't block it.
+      const { mp3B64 } = await queue.getMp3();
+      if (!mp3B64) { player?.setError("Nothing to download yet."); return; }
+      const bin = atob(mp3B64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      if (bytes.length === 0) { player?.setError("Nothing to download yet."); return; }
+      const blob = new Blob([bytes], { type: "audio/mpeg" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;

@@ -71,10 +71,10 @@
     playbackPhase() { return this._phase; }
 
     /** Request the combined MP3 (encoded in the offscreen doc).
-     *  Returns Promise<{ mp3: ArrayBuffer }>. */
+     *  Returns Promise<{ mp3B64: string }>. */
     getMp3() {
       return new Promise((resolve) => {
-        this._mp3Resolve = (m) => { this._mp3Resolve = null; resolve({ mp3: m.mp3 }); };
+        this._mp3Resolve = (m) => { this._mp3Resolve = null; resolve({ mp3B64: m.mp3B64 }); };
         this._send("ra-audio:get-mp3");
       });
     }

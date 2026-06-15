@@ -6,6 +6,16 @@
 (function () {
   const NS = (window.__ReadAloud ||= {});
 
+  function bytesToBase64(u8) {
+    // Chunked to avoid String.fromCharCode call-stack limits on large MP3s.
+    let bin = "";
+    const CH = 0x8000;
+    for (let i = 0; i < u8.length; i += CH) {
+      bin += String.fromCharCode.apply(null, u8.subarray(i, i + CH));
+    }
+    return btoa(bin);
+  }
+
   function decodeBase64Float32(b64) {
     const bin = atob(b64 || "");
     const bytes = new Uint8Array(bin.length);
@@ -112,8 +122,10 @@
       case "ra-audio:get-mp3": {
         try {
           const { samples, sampleRate } = queue.getAllSamples();
-          const mp3 = NS.encodeMp3(samples, sampleRate); // lame.min.js + mp3.js loaded in offscreen.html
-          post("ra-audio:mp3", { mp3: mp3.buffer || mp3 });
+          const mp3 = NS.encodeMp3(samples, sampleRate); // Uint8Array; lame.min.js + mp3.js loaded here
+          // Return as base64 (a string clones reliably across messaging; a
+          // large ArrayBuffer does not — same reason enqueue uses base64).
+          post("ra-audio:mp3", { mp3B64: bytesToBase64(mp3) });
         } catch (e) {
           post("ra-audio:error", { message: "Download failed: " + (e && e.message ? e.message : e) });
         }
