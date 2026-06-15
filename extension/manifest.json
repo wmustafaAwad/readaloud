@@ -3,7 +3,7 @@
   "name": "ReadAloud",
   "version": "0.1.0",
   "description": "Read selected text aloud with sentence-by-sentence streaming and word highlighting.",
-  "permissions": ["contextMenus", "storage", "activeTab", "scripting"],
+  "permissions": ["contextMenus", "storage", "activeTab", "scripting", "offscreen"],
   "host_permissions": ["http://127.0.0.1:8788/*", "<all_urls>"],
   "background": { "service_worker": "background.js", "type": "module" },
   "content_scripts": [

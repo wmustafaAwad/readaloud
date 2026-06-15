@@ -16,6 +16,43 @@ const CONTENT_FILES = [
   "content/content.js",
 ];
 
+// ── Offscreen audio document ───────────────────────────────────────────────
+// Audio plays in an offscreen document (extension origin) so a page's CSP
+// (media-src) cannot block our blob: WAV media. The SW owns the single
+// document's lifecycle.
+const OFFSCREEN_PATH = "offscreen/offscreen.html";
+let _offscreenCreating = null; // in-flight create promise guards the race
+
+async function hasOffscreen() {
+  if (chrome.runtime.getContexts) {
+    const ctxs = await chrome.runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"] });
+    return ctxs.length > 0;
+  }
+  return await chrome.offscreen.hasDocument();
+}
+
+async function ensureOffscreen() {
+  if (await hasOffscreen()) return;
+  if (_offscreenCreating) { await _offscreenCreating; return; }
+  _offscreenCreating = chrome.offscreen
+    .createDocument({
+      url: OFFSCREEN_PATH,
+      reasons: ["AUDIO_PLAYBACK"],
+      justification:
+        "Play synthesized speech audio off the page so page CSP (media-src) cannot block blob: media.",
+    })
+    .catch((e) => {
+      // Another caller may have created it between hasOffscreen() and here.
+      if (!String(e).includes("Only a single offscreen")) throw e;
+    })
+    .finally(() => { _offscreenCreating = null; });
+  await _offscreenCreating;
+}
+
+// Test seam: a context's own onMessage listener never receives its own
+// sendMessage, so the e2e test drives ensureOffscreen directly via the SW.
+globalThis.__raEnsureOffscreen = ensureOffscreen;
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({
     id: MENU_PARENT,
@@ -101,6 +138,15 @@ async function sendCmdToTab(tabId, cmd, text, settings) {
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // Test hook (Playwright): create the offscreen doc and ping it.
+  if (msg?.cmd === "ra_test_ensure_offscreen") {
+    ensureOffscreen()
+      .then(() => chrome.runtime.sendMessage({ type: "ra-offscreen:ping" }))
+      .then((ping) => sendResponse({ ok: true, ping }))
+      .catch((e) => sendResponse({ ok: false, error: String(e) }));
+    return true;
+  }
+
   // Test hook (Playwright).
   if (msg?.cmd === "readaloud_test_trigger" && sender.tab?.id) {
     loadSettings().then((settings) => {
