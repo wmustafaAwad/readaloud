@@ -77,11 +77,19 @@
       try { a.preservesPitch = true; } catch (_) {}
       try { a.mozPreservesPitch = true; } catch (_) {}
       a.addEventListener("ended", () => this._onAudioEnded());
-      a.addEventListener("error", (e) => console.warn("[readaloud] <audio> error", e));
+      a.addEventListener("error", () => this._onAudioError());
       return a;
     }
 
     enqueueSentence(float32Audio, sampleRate, words, sentenceIdx) {
+      // A WAV with a non-positive / non-finite sample rate is undecodable —
+      // the <audio> element rejects it with MediaError SRC_NOT_SUPPORTED, which
+      // (before the 'error'-recovery below) froze the whole read. Kokoro is
+      // always 24 kHz; fall back to that rather than enqueue a poison buffer.
+      if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
+        console.warn("[readaloud] enqueueSentence: invalid sampleRate", sampleRate, "→ using 24000");
+        sampleRate = 24000;
+      }
       const duration = float32Audio.length / sampleRate;
       const wavBlob = float32ToWavBlob(float32Audio, sampleRate);
       const url = URL.createObjectURL(wavBlob);
@@ -165,6 +173,27 @@
         // Note: enqueueSentence(0) re-kicks _loadBuffer if _currentBufferIdx
         // stays at the last index — we let the next enqueue advance it.
       }
+    }
+
+    /** An undecodable buffer (malformed WAV) fires 'error' instead of 'ended'.
+     *  Recover the same way 'ended' does — skip to the next buffer — so a single
+     *  bad sentence can't freeze the entire read (the reported "playing but time
+     *  never advances" bug). The skipped sentence's alignment entries stay in
+     *  place, so highlight indices don't shift; that sentence just isn't heard.
+     *  Assigning a new src clears the element's error state and reloads. */
+    _onAudioError() {
+      const code = this._audio && this._audio.error ? this._audio.error.code : "?";
+      console.warn(
+        "[readaloud] <audio> error on buffer", this._currentBufferIdx,
+        "(MediaError", code + ") — skipping to next"
+      );
+      if (this._currentBufferIdx < 0) return;
+      const next = this._currentBufferIdx + 1;
+      if (next < this._buffers.length) {
+        this._loadBuffer(next);
+      }
+      // else: nothing more known yet; a later enqueue / end-of-stream resolves
+      // it (isFinished() treats an errored tail buffer as done).
     }
 
     setVolume(v) {
@@ -279,7 +308,9 @@
       if (!this._audio) return false;
       if (!this.endOfStream) return false;
       const noMore = this._currentBufferIdx >= this._buffers.length - 1;
-      return noMore && (this._audio.ended || this._audio.duration === 0);
+      // An errored tail buffer never fires 'ended' and has no duration — count
+      // it as finished so an undecodable last sentence doesn't hang the player.
+      return noMore && (this._audio.ended || this._audio.duration === 0 || !!this._audio.error);
     }
 
     /** Jump to the start of the previous sentence's buffer. Two-click logic:
