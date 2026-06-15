@@ -53,6 +53,59 @@ async function ensureOffscreen() {
 // sendMessage, so the e2e test drives ensureOffscreen directly via the SW.
 globalThis.__raEnsureOffscreen = ensureOffscreen;
 
+// ── Audio command routing (single-active-read) ─────────────────────────────
+// content → SW: chrome.runtime.sendMessage({ raAudio: cmd }). The SW forwards
+// the command to the offscreen doc over a dedicated, ordered port (avoids the
+// broadcast double-delivery that a re-sent runtime message would cause).
+// offscreen → SW (over the port) → owner content tab via chrome.tabs.sendMessage.
+let _offscreenPort = null;
+let _portWaiters = [];
+let _audioOwner = null; // { tabId, sessionId } — the single active read
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "ra-audio-offscreen") return;
+  _offscreenPort = port;
+  _portWaiters.forEach((resolve) => resolve(port));
+  _portWaiters = [];
+  port.onMessage.addListener((m) => {
+    // Forward host events to the OWNER tab only (no broadcast leakage).
+    if (_audioOwner?.tabId != null && m?.sessionId === _audioOwner.sessionId) {
+      chrome.tabs.sendMessage(_audioOwner.tabId, { from: "offscreen", ...m }).catch(() => {});
+    }
+  });
+  port.onDisconnect.addListener(() => { if (_offscreenPort === port) _offscreenPort = null; });
+});
+
+async function getOffscreenPort() {
+  if (_offscreenPort) return _offscreenPort;
+  await ensureOffscreen();
+  if (_offscreenPort) return _offscreenPort;
+  return new Promise((resolve) => _portWaiters.push(resolve));
+}
+
+async function routeAudioCommand(cmd, senderTabId) {
+  // A "reset" claims playback ownership for the sending tab. Single-active-read:
+  // a new read anywhere stops the previous owner's read.
+  if (cmd.type === "ra-audio:reset" && senderTabId != null) {
+    if (_audioOwner && _audioOwner.tabId !== senderTabId) {
+      chrome.tabs.sendMessage(_audioOwner.tabId, { cmd: "stop" }).catch(() => {});
+    }
+    _audioOwner = { tabId: senderTabId, sessionId: cmd.sessionId };
+  }
+  const port = await getOffscreenPort();
+  try { port.postMessage(cmd); } catch (_) {}
+}
+
+// Owner tab closed → stop offscreen playback.
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (_audioOwner?.tabId === tabId) {
+    if (_offscreenPort) {
+      try { _offscreenPort.postMessage({ type: "ra-audio:stop", sessionId: _audioOwner.sessionId }); } catch (_) {}
+    }
+    _audioOwner = null;
+  }
+});
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({
     id: MENU_PARENT,
@@ -138,6 +191,12 @@ async function sendCmdToTab(tabId, cmd, text, settings) {
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // Audio command from a content script → forward to the offscreen doc.
+  if (msg?.raAudio) {
+    routeAudioCommand(msg.raAudio, sender.tab?.id);
+    return false;
+  }
+
   // Test hook (Playwright): create the offscreen doc and ping it.
   if (msg?.cmd === "ra_test_ensure_offscreen") {
     ensureOffscreen()

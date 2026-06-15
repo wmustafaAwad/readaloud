@@ -1,13 +1,135 @@
-// Offscreen audio host. Receives commands relayed by the service worker and
-// plays audio via the AudioQueue engine in the extension origin. Full command
-// handling is added in a later task; this skeleton answers a readiness ping so
-// the SW can confirm the document is live.
+// Offscreen audio host. Runs the AudioQueue engine in the EXTENSION origin so a
+// page's CSP (media-src) cannot block our blob: WAV media. Commands arrive from
+// the service worker over a dedicated port (ordered, no broadcast); clock/phase
+// updates + acks go back over the same port. The SW relays to/from the owning
+// content tab.
 (function () {
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    if (msg && msg.type === "ra-offscreen:ping") {
-      sendResponse({ ok: true });
-      return true;
+  const NS = (window.__ReadAloud ||= {});
+
+  let queue = null;
+  let sessionId = null;
+  let port = null;
+  let clockTimer = null;
+
+  function post(type, extra) {
+    if (!port) return;
+    try { port.postMessage({ type, sessionId, ...(extra || {}) }); } catch (_) {}
+  }
+
+  // Active word index from the queue's alignment at a media position. Computed
+  // here (not via the queue's rAF tick, which throttles in a hidden document).
+  function activeIdxAt(pos) {
+    if (!queue) return -1;
+    for (const w of queue.alignment) {
+      if (w.mediaStart <= pos && pos < w.mediaEnd) return w.globalIdx;
     }
+    return -1;
+  }
+
+  function emitClock() {
+    if (!queue) return;
+    const pos = queue.currentTime();
+    post("ra-audio:clock", {
+      mediaPos: pos,
+      rate: queue.playbackRate,
+      phase: queue.playbackPhase(),
+      total: queue.totalScheduledDuration(),
+      activeIdx: activeIdxAt(pos),
+      stamp: performance.now(),
+    });
+  }
+
+  function startClock() {
+    if (clockTimer) return;
+    // ~12 Hz anchor; the content side interpolates between these to 60fps.
+    clockTimer = setInterval(emitClock, 80);
+  }
+  function stopClock() {
+    if (clockTimer) { clearInterval(clockTimer); clockTimer = null; }
+  }
+
+  function teardownQueue() {
+    stopClock();
+    if (queue) { try { queue.stop(); } catch (_) {} }
+    queue = null;
+  }
+
+  function newQueue(sid) {
+    teardownQueue();
+    sessionId = sid;
+    queue = new NS.AudioQueue();
+    queue.onAutoplayBlocked = () => post("ra-audio:autoplay-blocked");
+
+    // Watchdog: if audio was scheduled but never advanced (undecodable on this
+    // page, etc.), surface a clear error instead of a frozen "playing".
+    let watchdogArmed = false;
+    queue._armWatchdog = () => {
+      if (watchdogArmed) return;
+      watchdogArmed = true;
+      setTimeout(() => {
+        if (queue && queue.totalScheduledDuration() > 0 && queue.currentTime() <= 0.001) {
+          post("ra-audio:error", { message: "Audio could not be played on this page." });
+        }
+      }, 5000);
+    };
+    const realEnqueue = queue.enqueueSentence.bind(queue);
+    queue.enqueueSentence = (...a) => { realEnqueue(...a); queue._armWatchdog(); };
+  }
+
+  function handleCmd(msg) {
+    if (!msg) return;
+    const t = msg.type;
+    if (t === "ra-audio:reset") {
+      newQueue(msg.sessionId);
+      queue.start();
+      startClock();
+      emitClock();
+      return;
+    }
+    if (!queue || msg.sessionId !== sessionId) return; // stale-session: ignore
+    switch (t) {
+      case "ra-audio:enqueue": {
+        const f32 = new Float32Array(msg.audio);
+        queue.enqueueSentence(f32, msg.sampleRate, msg.words, msg.idx);
+        break;
+      }
+      case "ra-audio:play": queue.resume(); emitClock(); break;
+      case "ra-audio:pause": queue.pause(); emitClock(); break;
+      case "ra-audio:prev": queue.prevSentence(); emitClock(); break;
+      case "ra-audio:next": queue.nextSentence(); emitClock(); break;
+      case "ra-audio:setSpeed": queue.setSpeed(msg.rate); emitClock(); break;
+      case "ra-audio:setVolume": queue.setVolume(msg.volume); break;
+      case "ra-audio:end-of-stream": queue.markEndOfStream(); emitClock(); break;
+      case "ra-audio:reopen-for-append": queue.reopenForAppend(); break;
+      case "ra-audio:stop": teardownQueue(); sessionId = null; break;
+      case "ra-audio:get-mp3": {
+        try {
+          const { samples, sampleRate } = queue.getAllSamples();
+          const mp3 = NS.encodeMp3(samples, sampleRate); // lame.min.js + mp3.js loaded in offscreen.html
+          post("ra-audio:mp3", { mp3: mp3.buffer || mp3 });
+        } catch (e) {
+          post("ra-audio:error", { message: "Download failed: " + (e && e.message ? e.message : e) });
+        }
+        break;
+      }
+      default: break;
+    }
+  }
+
+  function connect() {
+    port = chrome.runtime.connect({ name: "ra-audio-offscreen" });
+    port.onMessage.addListener(handleCmd);
+    port.onDisconnect.addListener(() => {
+      port = null;
+      // SW may have been evicted; reconnect so commands keep flowing.
+      setTimeout(connect, 200);
+    });
+  }
+  connect();
+
+  // Readiness ping (used by the lifecycle test).
+  chrome.runtime.onMessage.addListener((msg, _s, resp) => {
+    if (msg && msg.type === "ra-offscreen:ping") { resp({ ok: true }); return true; }
     return false;
   });
 })();
