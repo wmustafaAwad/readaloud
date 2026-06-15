@@ -31,12 +31,19 @@ offscreen applies them atomically on queue creation (order-independent).
 ## Bug 3 — append generates audio but appended audio won't play
 **Symptom:** "Append read aloud" streams + generates the new block's audio, but
 the appended audio never plays.
-**Likely cause:** the append-after-finish auto-resume in the offscreen queue
-doesn't fire across the proxy boundary — `reopenForAppend` + the appended
-`enqueue` ordering, or the offscreen `_audio.ended`/`_currentBufferIdx` check
-that decides whether to resume into the freshly appended buffer. (Flagged in the
-3-agent review as the append-flow race, P3.)
-**Status:** to investigate after bugs 1 & 2.
+**Investigation:** could NOT reproduce in isolation. `append_resume_e2e.spec.ts`
+verifies the appended block actually plays in BOTH cases — appending after block
+A finished (auto-resume path) and appending mid-play — and both pass
+(currentTime advances past block A's total into block B).
+**Conclusion:** almost certainly a downstream symptom of the SAME relay /
+offscreen-doc-lifecycle failure as Bug 1: when block A runs long enough that the
+SW is evicted (or, when muted, the offscreen doc is closed), block B's enqueue
+lands in a stale/empty offscreen and never plays. The Bug 1 fixes (owner
+persistence in storage.session + offscreen port reconnect + interpolator clamp)
+should also resolve this. **Needs user re-test in real Chrome after reloading
+the extension.**
+**Status:** likely fixed via Bug 1; new regression test added; awaiting user
+confirmation.
 
 ## Notes
 - These are all consequences of splitting playback across the realm boundary
