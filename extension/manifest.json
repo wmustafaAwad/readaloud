@@ -11,7 +11,8 @@
       "matches": ["<all_urls>"],
       "js": [
         "content/highlighter.js",
-        "content/audio_queue.js",
+        "content/clock_interpolator.js",
+        "content/audio_queue_proxy.js",
         "content/mp3.js",
         "content/player.js",
         "content/stream_sequencer.js",

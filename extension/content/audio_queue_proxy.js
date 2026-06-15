@@ -34,7 +34,7 @@
       this._pumpLoop();
     }
 
-    enqueueSentence(float32Audio, sampleRate, words, idx) {
+    enqueueSentence(audioB64, sampleRate, words, idx) {
       // Track alignment locally (media offsets) so the highlight lookup stays
       // local — no need to ship alignment back from the host.
       let offset = this._total;
@@ -46,13 +46,10 @@
           text: w.text,
         });
       }
-      // Ship the PCM as an ArrayBuffer; the offscreen doc mints the WAV blob in
-      // the extension origin (a page-origin blob URL would be CSP-blocked).
-      const ab = float32Audio.buffer.slice(
-        float32Audio.byteOffset,
-        float32Audio.byteOffset + float32Audio.byteLength
-      );
-      this._send("ra-audio:enqueue", { audio: ab, sampleRate, words, idx });
+      // Forward the server's base64 audio string unchanged. A string clones
+      // reliably across extension messaging (a large ArrayBuffer does not); the
+      // offscreen host decodes it and mints the WAV blob in the extension origin.
+      this._send("ra-audio:enqueue", { audioB64, sampleRate, words, idx });
     }
 
     setSpeed(r) { this._rate = r; this._send("ra-audio:setSpeed", { rate: r }); }

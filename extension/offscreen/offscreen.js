@@ -6,6 +6,13 @@
 (function () {
   const NS = (window.__ReadAloud ||= {});
 
+  function decodeBase64Float32(b64) {
+    const bin = atob(b64 || "");
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Float32Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 4));
+  }
+
   let queue = null;
   let sessionId = null;
   let port = null;
@@ -89,7 +96,7 @@
     if (!queue || msg.sessionId !== sessionId) return; // stale-session: ignore
     switch (t) {
       case "ra-audio:enqueue": {
-        const f32 = new Float32Array(msg.audio);
+        const f32 = decodeBase64Float32(msg.audioB64);
         queue.enqueueSentence(f32, msg.sampleRate, msg.words, msg.idx);
         break;
       }

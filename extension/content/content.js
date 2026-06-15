@@ -11,6 +11,22 @@
   let player = null;
   let sequencer = null;          // reorders concurrent append streams into command order
   let currentBlockIdx = 0;       // 0 = initial read; +1 per append
+
+  // Transport to the offscreen audio host (audio plays there so a page's CSP
+  // can't block our blob: media). Commands go via chrome.runtime to the SW,
+  // which forwards them to the offscreen doc over a dedicated port; host clock
+  // events come back as { from: "offscreen", ... } via chrome.tabs.sendMessage.
+  let audioTransport = null;
+  function makeAudioTransport() {
+    const handlers = [];
+    chrome.runtime.onMessage.addListener((msg) => {
+      if (msg?.from === "offscreen") handlers.forEach((h) => h(msg));
+    });
+    return {
+      send: (m) => { try { chrome.runtime.sendMessage({ raAudio: m }); } catch (_) {} },
+      onMessage: (h) => handlers.push(h),
+    };
+  }
   const streamPorts = new Set(); // all live SSE ports (supports concurrent append streams)
   let activeStreams = 0;         // number of streams still generating
   let settingsCached = null;
@@ -154,7 +170,11 @@
 
     // Mount the player FIRST so the user always sees feedback, even if the
     // selection range can't be located or the server is unreachable.
-    queue = new NS.AudioQueue();
+    // Audio plays in the offscreen document via this proxy; the page never
+    // touches an <audio> element (page CSP can't block extension-origin media).
+    audioTransport = audioTransport || makeAudioTransport();
+    const sessionId = "ra-" + Date.now() + "-" + Math.floor(Math.random() * 1e6);
+    queue = new NS.AudioQueueProxy(audioTransport, sessionId);
     // Apply persisted runtime preferences before the first audio loads.
     const initialSpeed  = Number(settings.playback_speed)  || 1.0;
     const initialVolume = Number(settings.playback_volume) || 1.0;
@@ -191,7 +211,7 @@
     currentBlockIdx = 0;
     sequencer = new NS.StreamSequencer((payload) => {
       highlighter?.reconcileWithServerWords(payload.words || []);
-      queue?.enqueueSentence(payload.audio, payload.sampleRate, payload.words, payload.idx);
+      queue?.enqueueSentence(payload.audioB64, payload.sampleRate, payload.words, payload.idx);
     });
 
     const range = captureSelectionRange(text);
@@ -254,6 +274,13 @@
       player.setServerPhase("ready_click_play");
     };
 
+    queue.onError = (message) => {
+      // The offscreen host reported that audio could not be played (e.g. an
+      // undecodable buffer). Surface it clearly instead of a frozen "playing".
+      player?.setError(message || "Audio could not be played.");
+      player?.setPlaybackPhase("idle");
+    };
+
     await queue.start();
 
     // Delegate the SSE fetch to the background service worker so it runs in the
@@ -304,11 +331,13 @@
   }
 
   async function downloadMp3() {
-    if (!queue || !queue.hasMedia()) return;
+    if (!queue) return;
     try {
-      await ensureLameLoaded();
-      const { samples, sampleRate } = queue.getAllSamples();
-      const mp3 = NS.encodeMp3(samples, sampleRate);
+      // The PCM lives in the offscreen host; it encodes the MP3 there (where
+      // lamejs is loaded) and returns the (much smaller) MP3 bytes. The MP3
+      // download is a navigation, not a media load, so page CSP doesn't block it.
+      const { mp3 } = await queue.getMp3();
+      if (!mp3 || mp3.byteLength === 0) { player?.setError("Nothing to download yet."); return; }
       const blob = new Blob([mp3], { type: "audio/mpeg" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -322,24 +351,6 @@
       console.error("readaloud download failed", e);
       player?.setError("Download failed: " + (e?.message || e));
     }
-  }
-
-  // The lamejs MP3 encoder is heavy (~150 KB), so we don't ship it in every
-  // page's content scripts — the background injects it into this tab on first
-  // download. It lands in our isolated world, so `lamejs` becomes visible here.
-  function ensureLameLoaded() {
-    if (typeof lamejs !== "undefined" && lamejs.Mp3Encoder) return Promise.resolve();
-    return new Promise((resolve, reject) => {
-      chrome.runtime.sendMessage({ cmd: "inject_lame" }, (resp) => {
-        if (chrome.runtime.lastError) {
-          reject(new Error(chrome.runtime.lastError.message));
-        } else if (resp && resp.ok) {
-          resolve();
-        } else {
-          reject(new Error((resp && resp.error) || "lamejs injection failed"));
-        }
-      });
-    });
   }
 
   // Robust SSE-port open with ack-based retry. MV3 terminates the background
@@ -448,17 +459,17 @@
         else if (data.phase === "model_ready") player?.setServerPhase("ready");
       }
     } else if (event === "sentence") {
-      const audio = decodeBase64Float32(data.audio_b64);
-      console.log("[readaloud]   decoded audio samples=", audio.length, "words=", data.words?.length);
+      console.log("[readaloud]   sentence words=", data.words?.length, "b64len=", (data.audio_b64 || "").length);
       firstSentenceSeen = true;
       player?.setServerPhase("generating");
       // Hand the sentence to the sequencer, tagged with its (block, within)
       // position. The sequencer releases it — reconcile + enqueue together —
-      // only when it's this sentence's turn in command order. This both keeps
-      // audio in command order and keeps the highlighter's word indices locked
-      // to the audio queue's (a single release path advances both counters).
+      // only when it's this sentence's turn in command order. The audio stays
+      // as the server's base64 string (NOT decoded here): it travels to the
+      // offscreen host as a string — which clones reliably over extension
+      // messaging, unlike a large ArrayBuffer — and is decoded there.
       sequencer?.addSentence(ctx.blockIdx, ctx.within++, {
-        audio,
+        audioB64: data.audio_b64,
         sampleRate: data.sample_rate,
         words: data.words || [],
         idx: data.idx,

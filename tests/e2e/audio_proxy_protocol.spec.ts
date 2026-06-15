@@ -27,7 +27,7 @@ test("AudioQueueProxy emits the right commands and tracks host clock events", as
     let advanceIdx = -1;
     q.onWordAdvance = (idx: number) => { advanceIdx = idx; };
 
-    q.enqueueSentence(new Float32Array([0, 0, 0, 0]), 24000, [{ text: "x", start: 0, end: 0.1 }], 0);
+    q.enqueueSentence("AAAAAA==", 24000, [{ text: "x", start: 0, end: 0.1 }], 0); // base64 audio
     q.setSpeed(2.0);
     q.pause();
     q.markEndOfStream();
@@ -38,7 +38,7 @@ test("AudioQueueProxy emits the right commands and tracks host clock events", as
 
     return {
       cmds: sent.map((m) => m.type),
-      enqHasAudio: sent[0]?.audio instanceof ArrayBuffer || ArrayBuffer.isView(sent[0]?.audio),
+      enqHasAudio: typeof sent[0]?.audioB64 === "string" && sent[0].audioB64.length > 0,
       speed: sent.find((m) => m.type === "ra-audio:setSpeed")?.rate,
       advanceIdx,
       total: q.totalScheduledDuration(),

@@ -10,9 +10,11 @@ const MENU_OPEN_PDF = "readaloud_open_pdf";
 
 const CONTENT_FILES = [
   "content/highlighter.js",
-  "content/audio_queue.js",
+  "content/clock_interpolator.js",
+  "content/audio_queue_proxy.js",
   "content/mp3.js",
   "content/player.js",
+  "content/stream_sequencer.js",
   "content/content.js",
 ];
 
