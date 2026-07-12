@@ -1,6 +1,9 @@
 #!/bin/bash
-# Install (or reinstall) the ReadAloud TTS server as a macOS LaunchAgent so it
-# starts at login and stays running across crashes — no terminal or chat needed.
+# Install (or reinstall) the ReadAloud TTS server as an ON-DEMAND macOS
+# LaunchAgent: launchd owns the 127.0.0.1:8788 socket and starts the server only
+# when a request arrives; the server self-exits after an idle window to free its
+# ~1 GB of RAM, and launchd re-activates it on the next request. No terminal or
+# chat needed, and nothing runs while idle.
 #
 # Idempotent: safe to re-run after moving the checkout or editing the template.
 #
@@ -26,12 +29,15 @@ fi
 chmod +x "$RUN_SERVER_SH"
 mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 
-# Fill the template's path placeholders and write the real plist, dropping the
-# template's "do not install directly" XML comment block from the output.
+# Fill the template's path placeholders and write the real plist. Strip ONLY
+# the top "do not install directly" reference block (its <!-- / --> sit alone at
+# column 0); the informative inline comments start indented, so ^<!--/^--> won't
+# match them and they're kept. (A blanket /<!--/,/-->/d mishandles single-line
+# comments and would delete to EOF.)
 sed -e "s#@RUN_SERVER_SH@#$RUN_SERVER_SH#g" \
     -e "s#@REPO@#$REPO#g" \
     -e "s#@LOG@#$LOG#g" \
-    -e "/<!--/,/-->/d" \
+    -e "/^<!--/,/^-->/d" \
     "$TEMPLATE" > "$PLIST"
 
 plutil -lint "$PLIST" >/dev/null
@@ -61,24 +67,26 @@ for attempt in 1 2 3 4 5; do
   sleep 0.5
 done
 launchctl enable "$DOMAIN/$LABEL"
-launchctl kickstart -p "$DOMAIN/$LABEL" >/dev/null 2>&1 || true
+# NO kickstart: this is socket-activated. Bootstrapping registers launchd's
+# listening socket; the server starts on the first real request.
 
-echo "Installed and started $LABEL."
+echo "Installed $LABEL (on-demand / socket-activated)."
 echo "  plist:  $PLIST"
 echo "  log:    $LOG"
 echo
 
-# Wait for the HTTP endpoint to answer so the user gets a clear success signal.
-printf "Waiting for the server to respond on 127.0.0.1:8788 "
-for _ in $(seq 1 60); do
-  if curl -s -o /dev/null http://127.0.0.1:8788/voices 2>/dev/null; then
-    echo "— ready."
+# Trigger activation once to confirm the socket + on-demand launch work: the
+# first request makes launchd start the server (cold start includes model load).
+printf "Triggering on-demand start (first request may take a few seconds) "
+for _ in $(seq 1 90); do
+  if curl -s -o /dev/null --max-time 3 http://127.0.0.1:8788/voices 2>/dev/null; then
+    echo "— server responded. On-demand start works."
     exit 0
   fi
   printf "."
   sleep 1
 done
 echo
-echo "warning: server did not respond within 60s. Check the log:" >&2
+echo "warning: server did not respond within 90s. Check the log:" >&2
 echo "  tail -f $LOG" >&2
 exit 1

@@ -18,11 +18,23 @@
         <string>@RUN_SERVER_SH@</string>
     </array>
 
-    <!-- Start at login and keep it running; relaunch if it crashes. -->
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
+    <!-- ON-DEMAND via socket activation: launchd owns 127.0.0.1:8788 and starts
+         the server only when a request arrives. The server self-exits after an
+         idle window to free its ~1 GB of RAM, and launchd re-activates it on the
+         next request. So NO RunAtLoad (don't start at login) and NO KeepAlive
+         (must be allowed to exit and stay down until the next connection). -->
+    <key>Sockets</key>
+    <dict>
+        <key>Listeners</key>
+        <dict>
+            <key>SockNodeName</key>
+            <string>127.0.0.1</string>
+            <key>SockServiceName</key>
+            <string>8788</string>
+            <key>SockType</key>
+            <string>stream</string>
+        </dict>
+    </dict>
 
     <!-- Don't hammer relaunches if it fails immediately. -->
     <key>ThrottleInterval</key>

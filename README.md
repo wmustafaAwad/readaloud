@@ -24,45 +24,51 @@ scripts/run-server.sh
 
 Serves on `127.0.0.1:8788`; Ctrl-C to stop. Good for development.
 
-### Run it always (auto-start at login)
+### Run it on demand (auto-start, auto-stop to free RAM)
 
-So you never have to start it by hand, install it as a macOS **LaunchAgent**.
-It starts at login and is relaunched automatically if it crashes:
+So you never have to start it by hand — and it doesn't sit idle eating RAM —
+install it as an **on-demand macOS LaunchAgent**:
 
 ```sh
 scripts/install-launchd.sh
 ```
 
+How it works (socket activation): launchd owns `127.0.0.1:8788` and starts the
+server **only when the extension actually connects**. The server then self-exits
+after `READALOUD_IDLE_MINUTES` of inactivity (default 15) — freeing its ~1 GB of
+RAM — and launchd re-activates it automatically on the next read. So:
+
+- **Idle:** nothing running, no RAM used; launchd just holds the socket.
+- **First read after idle:** a few-second cold start (model load), then normal.
+- **Active:** stays up; the idle timer resets on every request.
+
 This generates `~/Library/LaunchAgents/com.readaloud.server.plist` from
-`scripts/com.readaloud.server.plist.template` (filling in this checkout's
-absolute paths), loads it, and waits until the server answers.
+`scripts/com.readaloud.server.plist.template` (filling in this checkout's paths)
+and confirms the on-demand start works. Remove it with
+`scripts/uninstall-launchd.sh`.
 
-Remove it again with:
+**Why in-process model eviction isn't enough:** on Apple's MPS backend the
+model's ~1 GB doesn't return to the OS when freed in-process (the torch/Metal
+allocator keeps it). Only exiting the process reclaims it — hence self-exit +
+socket re-activation rather than a long-lived server that unloads the model.
 
-```sh
-scripts/uninstall-launchd.sh
-```
-
-**Why login and not pre-login boot?** Kokoro runs on Apple's GPU (Metal/MPS),
-which only exists inside a logged-in user session. A pre-login system daemon
-(LaunchDaemon, running as root) can't use the GPU and would fail to load the
-model — so a per-user LaunchAgent at login is the correct mechanism. With macOS
-auto-login enabled, the effect is identical to "starts at boot."
+**Why a per-user LaunchAgent (not a root LaunchDaemon):** Kokoro runs on the
+GPU (Metal/MPS), which only exists inside a logged-in user session.
 
 ### Managing the service
 
 ```sh
-# Status (state + pid)
+# Status (state + pid; usually "not running" when idle — that's expected)
 launchctl print gui/$(id -u)/com.readaloud.server | grep -E 'state|pid'
 
-# Restart now
-launchctl kickstart -k gui/$(id -u)/com.readaloud.server
+# Force it up now (normally unnecessary — a read auto-starts it)
+curl -s http://127.0.0.1:8788/voices
 
 # Follow the log
 tail -f ~/Library/Logs/readaloud-server.log
 
-# Is it up?
-curl -s http://127.0.0.1:8788/voices
+# Use a different idle window (e.g. 5 min): edit run-server.sh's
+# READALOUD_IDLE_MINUTES default, then re-run scripts/install-launchd.sh
 ```
 
 ## Extension

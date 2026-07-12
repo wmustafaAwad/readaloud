@@ -32,6 +32,31 @@ def _ensure_pipeline(lang_code: str, device: str):
     return _PIPELINE
 
 
+def unload() -> None:
+    """Free the loaded Kokoro model and release cached GPU/CPU memory.
+
+    The model weights are held by the module-global `_PIPELINE`; clearing the
+    engine's function reference alone does NOT free them. We must drop this
+    global too, then run gc and empty the torch allocator caches so the memory
+    is actually returned rather than kept in torch's caching allocator.
+    """
+    global _PIPELINE, _PIPE_KEY
+    _PIPELINE = None
+    _PIPE_KEY = None
+    import gc
+    gc.collect()
+    try:
+        if hasattr(torch, "mps") and torch.backends.mps.is_available():
+            torch.mps.empty_cache()
+    except Exception:
+        pass
+    try:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
 def synthesize(
     text: str,
     voice: str = "af_heart",

@@ -30,6 +30,8 @@ app.add_middleware(
 
 @app.middleware("http")
 async def _private_network_access(request, call_next):
+    # Any request counts as activity — resets the idle-shutdown timer.
+    engine.note_activity()
     # Chrome's PNA: HTTPS pages fetching http://127.0.0.1 require this header,
     # otherwise the preflight fails silently and the actual request never lands.
     response = await call_next(request)
