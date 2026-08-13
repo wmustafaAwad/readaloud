@@ -42,6 +42,13 @@ select {
 }
 input[type="range"] { accent-color: #4dd0e1; }
 .muted { color: #aaa; }
+/* Reserved, tabular-number readouts. The time/word counters update ~60fps
+   during playback; if their box resized on each tick it would relayout the
+   flex row and Chromium would dismiss the open speed <select> popup ("dropdown
+   closes itself"). Fixed width + tabular digits keep the row geometry static. */
+#time, #words { display: inline-block; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#time  { min-width: 96px; text-align: right; }
+#words { min-width: 72px; }
 </style>
 <div class="bar top" id="bar">
   <button id="prev" title="Previous sentence">⏮</button>
@@ -79,6 +86,13 @@ input[type="range"] { accent-color: #4dd0e1; }
       this.playing = true;
       this.currentS = 0;
       this.totalS = 0;
+      // Last values actually written to the DOM. onWordAdvance calls the
+      // setters every animation frame; we skip the write when the rendered
+      // value is unchanged so the bar stays quiescent (see #time/#words CSS).
+      this._lastTimeText = null;
+      this._lastWords = null;
+      this._lastServerPhase = null;
+      this._lastPlaybackPhase = null;
     }
 
     mount() {
@@ -87,6 +101,12 @@ input[type="range"] { accent-color: #4dd0e1; }
       this.host.style.cssText = "all: initial; position: static;";
       this.root = this.host.attachShadow({ mode: "open" });
       this.root.innerHTML = PLAYER_HTML;
+      // Fresh DOM shows the template defaults; forget any prior dedupe cache so
+      // the first real update is never skipped.
+      this._lastTimeText = null;
+      this._lastWords = null;
+      this._lastServerPhase = null;
+      this._lastPlaybackPhase = null;
       document.documentElement.appendChild(this.host);
 
       const bar = this.root.getElementById("bar");
@@ -147,12 +167,16 @@ input[type="range"] { accent-color: #4dd0e1; }
     }
     _renderTime() {
       if (!this.root) return;
-      this.root.getElementById("time").textContent =
-        `${fmtTime(this.currentS)} / ${fmtTime(this.totalS)}`;
+      const text = `${fmtTime(this.currentS)} / ${fmtTime(this.totalS)}`;
+      if (text === this._lastTimeText) return; // skip redundant per-frame writes
+      this._lastTimeText = text;
+      this.root.getElementById("time").textContent = text;
     }
     setWordCount(n) {
-      if (this.root)
-        this.root.getElementById("words").textContent = `${n} words`;
+      if (!this.root) return;
+      if (n === this._lastWords) return; // skip redundant per-frame writes
+      this._lastWords = n;
+      this.root.getElementById("words").textContent = `${n} words`;
     }
     /** Server-side phase: "loading_model" | "ready" | "generating" | "generation_done"
      *  (or "ready_click_play" — special UX state used when Chrome's autoplay
@@ -160,6 +184,8 @@ input[type="range"] { accent-color: #4dd0e1; }
      *  user knows what to do). */
     setServerPhase(phase) {
       if (!this.root) return;
+      if (phase === this._lastServerPhase) return; // skip redundant writes
+      this._lastServerPhase = phase;
       const root = this.root.getElementById("server-phase");
       const val = this.root.getElementById("server-phase-val");
       root.classList.toggle("is-done", phase === "generation_done");
@@ -175,6 +201,8 @@ input[type="range"] { accent-color: #4dd0e1; }
     /** Playback phase: "idle" | "playing" | "buffering" | "playback_done". */
     setPlaybackPhase(phase) {
       if (!this.root) return;
+      if (phase === this._lastPlaybackPhase) return; // skip redundant writes
+      this._lastPlaybackPhase = phase;
       const root = this.root.getElementById("playback-phase");
       const val = this.root.getElementById("playback-phase-val");
       root.classList.toggle("is-buffering", phase === "buffering");
