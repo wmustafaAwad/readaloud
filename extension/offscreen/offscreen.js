@@ -52,7 +52,10 @@
       phase: queue.playbackPhase(),
       total: queue.totalScheduledDuration(),
       activeIdx: activeIdxAt(pos),
-      stamp: performance.now(),
+      bufferIdx: queue._currentBufferIdx, // so the proxy can seek back after a rebuild
+      // NOTE: intentionally no timestamp. performance.now() here is in the
+      // offscreen document's time origin, useless (and harmful) to the content
+      // page's interpolator, which stamps clock arrivals with its own clock.
     });
   }
 
@@ -102,6 +105,11 @@
       // user's chosen speed (fixes "starts at 1x despite UI showing 1.5x").
       if (typeof msg.rate === "number") queue.setSpeed(msg.rate);
       if (typeof msg.volume === "number") queue.setVolume(msg.volume);
+      // A rehydrate (rebuild after the offscreen was evicted while idle) passes
+      // wantPlaying:false so re-enqueuing the retained sentences doesn't blast
+      // audio from sentence 0 — the proxy then seeks to where the user was and
+      // re-issues their actual command (play / prev / next / download).
+      if (msg.wantPlaying === false) queue._wantPlaying = false;
       queue.start();
       startClock();
       emitClock();
@@ -118,6 +126,12 @@
       case "ra-audio:pause": queue.pause(); emitClock(); break;
       case "ra-audio:prev": queue.prevSentence(); emitClock(); break;
       case "ra-audio:next": queue.nextSentence(); emitClock(); break;
+      case "ra-audio:seek":
+        // Used by rehydrate to restore the buffer the user was on. _loadBuffer
+        // guards its range and only plays if _wantPlaying (false during rebuild).
+        if (typeof msg.bufferIdx === "number") queue._loadBuffer(msg.bufferIdx);
+        emitClock();
+        break;
       case "ra-audio:setSpeed": queue.setSpeed(msg.rate); emitClock(); break;
       case "ra-audio:setVolume": queue.setVolume(msg.volume); break;
       case "ra-audio:end-of-stream": queue.markEndOfStream(); emitClock(); break;

@@ -56,6 +56,30 @@ test("AudioQueueProxy emits the right commands and tracks host clock events", as
   expect(r.eos).toBe(true);
 });
 
+test("AudioQueueProxy ignores the host's foreign-origin clock timestamp", async () => {
+  // Regression: the host clock's `stamp` is the offscreen document's
+  // performance.now() — a DIFFERENT time origin than the page. Feeding it to
+  // the interpolator (which extrapolates with the page's performance.now())
+  // produced a large-negative elapsed and froze the displayed time at 0:00
+  // while playing. The proxy must let the interpolator stamp locally.
+  const { browser, page } = await withProxy();
+  const r = await page.evaluate(() => {
+    const NS = (window as any).__ReadAloud;
+    let handler: any = null;
+    const transport = { send: () => {}, onMessage: (h: any) => { handler = h; } };
+    const q = new NS.AudioQueueProxy(transport, "sess-1");
+    // A "playing" clock whose stamp is far in the future relative to our
+    // performance.now() (simulating an offscreen doc created before this page).
+    handler({ type: "ra-audio:clock", sessionId: "sess-1", mediaPos: 3, rate: 1, phase: "playing", total: 10, activeIdx: 0, stamp: (performance as any).now() + 60000 });
+    return { pos: q.currentTime() };
+  });
+  await browser.close();
+  // Before the fix: 3 + min((now-(now+60000))/1000, 0.75) = 3 - 60 = -57 -> "0:00".
+  // After: interpolator stamps locally, so position stays at ~mediaPos.
+  expect(r.pos).toBeGreaterThanOrEqual(3);
+  expect(r.pos).toBeLessThan(4);
+});
+
 test("AudioQueueProxy drops stale-session host messages", async () => {
   const { browser, page } = await withProxy();
   const r = await page.evaluate(() => {

@@ -8,6 +8,13 @@
   const NS = (window.__ReadAloud ||= {});
   if (NS.AudioQueueProxy) return;
 
+  // If the host clock has been silent this long when the user acts, assume the
+  // offscreen document was torn down (Chrome evicts the SW + offscreen doc
+  // ~30s into an idle pause) and rebuild it. While the offscreen is alive it
+  // emits a clock ~12 Hz, so this only trips after a real teardown; a live but
+  // hidden-throttled clock (paused) still ticks well under this window.
+  const CLOCK_STALE_MS = 2500;
+
   class AudioQueueProxy {
     constructor(transport, sessionId) {
       this._t = transport;
@@ -25,17 +32,54 @@
       this.onError = null;
       this._raf = null;
       this._mp3Resolve = null;
+      // Durable record of the read so the offscreen (ephemeral) can be rebuilt
+      // after Chrome evicts it: every enqueued sentence, the last live-clock
+      // timestamp, and the buffer index we were on.
+      this._sentences = [];
+      // Seed with "now" so a freshly-built proxy isn't judged lost before the
+      // first clock arrives (the offscreen emits one within ~80ms of reset).
+      this._lastClockAt = Date.now();
+      this._lastBufferIdx = 0;
       this._t.onMessage((m) => this._onHostMessage(m));
     }
 
     _send(type, extra) { this._t.send({ type, sessionId: this._sid, ...(extra || {}) }); }
 
     async start() {
+      this._sentences = [];
+      this._lastBufferIdx = 0;
+      this._lastClockAt = Date.now();
       // Carry the initial rate/volume in the reset so the offscreen applies
       // them atomically on queue creation — order-independent, unlike separate
       // setSpeed/setVolume commands that may arrive before the queue exists.
       this._send("ra-audio:reset", { rate: this._rate, volume: this._volume });
       this._pumpLoop();
+    }
+
+    /** True once the host clock has gone silent long enough that the offscreen
+     *  document was almost certainly evicted (idle pause). */
+    _offscreenLost() {
+      return this._sentences.length > 0 && (Date.now() - this._lastClockAt) > CLOCK_STALE_MS;
+    }
+
+    /** Rebuild the evicted offscreen queue from the retained sentences and seek
+     *  back to where the user was, WITHOUT auto-playing. Called right before a
+     *  user command so the command lands on a live, populated queue. The reset
+     *  re-claims SW playback ownership synchronously, healing the clock relay. */
+    _rehydrate() {
+      this._send("ra-audio:reset", { rate: this._rate, volume: this._volume, wantPlaying: false });
+      for (const s of this._sentences) {
+        this._send("ra-audio:enqueue", s);
+      }
+      if (this.endOfStream) this._send("ra-audio:end-of-stream");
+      if (this._lastBufferIdx > 0) this._send("ra-audio:seek", { bufferIdx: this._lastBufferIdx });
+      // Suppress a second rehydrate for the command we're about to send, before
+      // the rebuilt clock starts ticking again.
+      this._lastClockAt = Date.now();
+    }
+
+    _ensureLive() {
+      if (this._offscreenLost()) this._rehydrate();
     }
 
     enqueueSentence(audioB64, sampleRate, words, idx) {
@@ -53,15 +97,17 @@
       // Forward the server's base64 audio string unchanged. A string clones
       // reliably across extension messaging (a large ArrayBuffer does not); the
       // offscreen host decodes it and mints the WAV blob in the extension origin.
-      this._send("ra-audio:enqueue", { audioB64, sampleRate, words, idx });
+      const payload = { audioB64, sampleRate, words, idx };
+      this._sentences.push(payload); // retained so the offscreen can be rebuilt
+      this._send("ra-audio:enqueue", payload);
     }
 
-    setSpeed(r) { this._rate = r; this._send("ra-audio:setSpeed", { rate: r }); }
-    setVolume(v) { this._volume = v; this._send("ra-audio:setVolume", { volume: v }); }
-    pause() { this._send("ra-audio:pause"); }
-    resume() { this._send("ra-audio:play"); }
-    prevSentence() { this._send("ra-audio:prev"); }
-    nextSentence() { this._send("ra-audio:next"); }
+    setSpeed(r) { this._rate = r; this._ensureLive(); this._send("ra-audio:setSpeed", { rate: r }); }
+    setVolume(v) { this._volume = v; this._ensureLive(); this._send("ra-audio:setVolume", { volume: v }); }
+    pause() { this._ensureLive(); this._send("ra-audio:pause"); }
+    resume() { this._ensureLive(); this._send("ra-audio:play"); }
+    prevSentence() { this._ensureLive(); this._send("ra-audio:prev"); }
+    nextSentence() { this._ensureLive(); this._send("ra-audio:next"); }
     markEndOfStream() { this.endOfStream = true; this._send("ra-audio:end-of-stream"); }
     reopenForAppend() { this.endOfStream = false; this._send("ra-audio:reopen-for-append"); }
     stop() {
@@ -79,6 +125,7 @@
     getMp3() {
       return new Promise((resolve) => {
         this._mp3Resolve = (m) => { this._mp3Resolve = null; resolve({ mp3B64: m.mp3B64 }); };
+        this._ensureLive(); // rebuild the evicted offscreen so it has samples to encode
         this._send("ra-audio:get-mp3");
       });
     }
@@ -87,9 +134,17 @@
       if (!m || m.sessionId !== this._sid) return; // drop stale-session messages
       if (m.type === "ra-audio:clock") {
         if (typeof m.total === "number") this._total = m.total;
-        this._clock.update({ mediaPos: m.mediaPos, rate: m.rate, phase: m.phase, stamp: m.stamp, total: m.total });
+        // Deliberately do NOT pass m.stamp: it is the OFFSCREEN document's
+        // performance.now(), a DIFFERENT time origin than this page's. The
+        // interpolator extrapolates with our performance.now(), so mixing the
+        // two can yield a large-negative "elapsed" and freeze the displayed
+        // time at 0:00 while playing (offscreen was created before this page).
+        // Let the interpolator stamp locally on receipt instead.
+        this._clock.update({ mediaPos: m.mediaPos, rate: m.rate, phase: m.phase, total: m.total });
         this._phase = m.phase;
         this._activeIdx = m.activeIdx;
+        this._lastClockAt = Date.now(); // liveness signal for _offscreenLost()
+        if (typeof m.bufferIdx === "number") this._lastBufferIdx = m.bufferIdx;
       } else if (m.type === "ra-audio:autoplay-blocked") {
         this.onAutoplayBlocked?.();
       } else if (m.type === "ra-audio:error") {
