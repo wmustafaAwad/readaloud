@@ -34,6 +34,7 @@ button:hover { background: #333; }
 .phase--playback.is-done .val { color: #aed581; }
 .phase--server.is-done .val { color: #aed581; }
 .error-msg { color: #ff5252; opacity: 1; font-size: 12px; }
+.resync { color: #ffb74d; font-size: 12px; animation: ra-blink 1s steps(2) infinite; }
 @keyframes ra-blink { 50% { opacity: 0.3; } }
 select {
   background: #222; color: #f5f5f5;
@@ -73,6 +74,7 @@ input[type="range"] { accent-color: #4dd0e1; }
   <span class="phases">
     <span class="phase phase--server" id="server-phase"><span class="lbl">server:</span> <span class="val" id="server-phase-val">…</span></span>
     <span class="phase phase--playback" id="playback-phase"><span class="lbl">playback:</span> <span class="val" id="playback-phase-val">idle</span></span>
+    <span class="resync" id="resync" hidden>⟳ resynching…</span>
     <span class="error-msg" id="error-msg" hidden></span>
   </span>
 </div>
@@ -213,6 +215,14 @@ input[type="range"] { accent-color: #4dd0e1; }
         phase === "buffering"     ? "buffering…" :
         phase === "playback_done" ? "playback done" :
         phase;
+    }
+
+    /** Show/hide the transient "resynching…" status (highlight index drift
+     *  being auto-corrected). */
+    setResyncing(on) {
+      if (!this.root) return;
+      const el = this.root.getElementById("resync");
+      if (el) el.hidden = !on;
     }
 
     setError(msg) {

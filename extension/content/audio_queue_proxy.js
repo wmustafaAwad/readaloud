@@ -23,6 +23,7 @@
       this._alignment = [];   // local copy for highlight lookup
       this._total = 0;        // last total reported by the host
       this._activeIdx = -1;   // last active word idx reported by the host
+      this._activeText = "";  // last active word TEXT reported by the host (resync cross-check)
       this._phase = "idle";
       this._rate = 1;
       this._volume = 1;
@@ -143,6 +144,7 @@
         this._clock.update({ mediaPos: m.mediaPos, rate: m.rate, phase: m.phase, total: m.total });
         this._phase = m.phase;
         this._activeIdx = m.activeIdx;
+        if (typeof m.activeText === "string") this._activeText = m.activeText;
         this._lastClockAt = Date.now(); // liveness signal for _offscreenLost()
         if (typeof m.bufferIdx === "number") this._lastBufferIdx = m.bufferIdx;
       } else if (m.type === "ra-audio:autoplay-blocked") {
@@ -159,10 +161,11 @@
       this._raf = requestAnimationFrame(tick);
     }
 
-    /** Drive the highlight from the interpolated clock + host's active idx. */
+    /** Drive the highlight from the interpolated clock + host's active idx.
+     *  The spoken word text rides along so the highlighter can verify/resync. */
     _pump() {
       const pos = this._clock.position();
-      this.onWordAdvance?.(this._activeIdx, this._alignment, pos);
+      this.onWordAdvance?.(this._activeIdx, this._alignment, pos, this._activeText);
     }
   }
 

@@ -33,25 +33,29 @@
     try { port.postMessage({ type, sessionId, ...(extra || {}) }); } catch (_) {}
   }
 
-  // Active word index from the queue's alignment at a media position. Computed
-  // here (not via the queue's rAF tick, which throttles in a hidden document).
-  function activeIdxAt(pos) {
-    if (!queue) return -1;
+  // Active word (index + text) from the queue's alignment at a media position.
+  // Computed here (not via the queue's rAF tick, which throttles in a hidden
+  // document). The text lets the content side verify the highlighted DOM word
+  // actually matches the word being spoken, and resync if it drifted.
+  function activeWordAt(pos) {
+    if (!queue) return { idx: -1, text: "" };
     for (const w of queue.alignment) {
-      if (w.mediaStart <= pos && pos < w.mediaEnd) return w.globalIdx;
+      if (w.mediaStart <= pos && pos < w.mediaEnd) return { idx: w.globalIdx, text: w.text || "" };
     }
-    return -1;
+    return { idx: -1, text: "" };
   }
 
   function emitClock() {
     if (!queue) return;
     const pos = queue.currentTime();
+    const active = activeWordAt(pos);
     post("ra-audio:clock", {
       mediaPos: pos,
       rate: queue.playbackRate,
       phase: queue.playbackPhase(),
       total: queue.totalScheduledDuration(),
-      activeIdx: activeIdxAt(pos),
+      activeIdx: active.idx,
+      activeText: active.text, // spoken word text — for the content-side resync cross-check
       bufferIdx: queue._currentBufferIdx, // so the proxy can seek back after a rebuild
       // NOTE: intentionally no timestamp. performance.now() here is in the
       // offscreen document's time origin, useless (and harmful) to the content

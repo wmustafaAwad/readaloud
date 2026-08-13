@@ -34,6 +34,12 @@
       this._cssFullHL = null;    // browser Highlight for the full selection
       this._cssStyleEl = null;   // fallback injected <style> for ::highlight()
       this._cssSheet = null;     // constructable stylesheet (preferred)
+      this._lastActivePos = -1;  // wordList index last highlighted (resync anchor)
+      // Memoize the last setActive() call so an unchanged frame is a no-op
+      // (avoids O(n) work + duplicate resync logs at 60fps).
+      this._lastGlobalIdx = NaN;
+      this._lastSpokenText = undefined;
+      this._lastResult = null;
     }
 
     setStyles(full, word) {
@@ -370,24 +376,114 @@
       return { dropped, matched, absorbed };
     }
 
-    /** Highlight word at given global index. Pass -1 to clear. A single DOM
-     *  entry can be bound to several server idxs (symbol absorption), so we
-     *  test membership rather than equality. */
-    setActive(globalIdx) {
+    /** Highlight the word for `globalIdx`, cross-checking it against the word
+     *  the audio is actually speaking (`spokenText`, from the host clock).
+     *
+     *  The index→DOM mapping (a word's `idxs`) can drift out of lockstep with
+     *  the audio if a sentence advances one counter but not the other (a
+     *  dropped/failed enqueue) — the highlight then walks the right cadence on
+     *  the WRONG paragraph. When `spokenText` disagrees with the indexed DOM
+     *  word we AUTO-RESYNC: relocate to the DOM word whose text matches, nearest
+     *  the sequential position. If the spoken word has no DOM home we show a gap
+     *  rather than a confidently-wrong word.
+     *
+     *  Returns { mode, pos, text, expectedPos, expectedText, spokenText, delta }
+     *  where mode is "match" | "resync" | "gap" | "idx" (no spoken text) so the
+     *  caller can surface/ log a resync. Pass globalIdx -1 to clear.
+     *
+     *  A single DOM entry can hold several server idxs (symbol absorption), so
+     *  the index lookup tests membership, not equality. */
+    setActive(globalIdx, spokenText) {
+      if (globalIdx === this._lastGlobalIdx && spokenText === this._lastSpokenText) {
+        return this._lastResult; // unchanged frame — nothing to do
+      }
+      const idxPos = this._posForIdx(globalIdx);
+      const normSpoken = normWord(spokenText);
+      let result;
+
+      if (!normSpoken) {
+        // Symbol / punctuation / no spoken text: can't verify by text — honor
+        // the index mapping as-is.
+        this._highlightAt(idxPos);
+        if (idxPos !== -1) this._lastActivePos = idxPos;
+        result = { mode: "idx", pos: idxPos, text: idxPos >= 0 ? this.wordList[idxPos].text : "", expectedPos: idxPos };
+      } else {
+        const expectedText = idxPos >= 0 ? this.wordList[idxPos].text : "";
+        if (idxPos >= 0 && normWord(expectedText) === normSpoken) {
+          this._highlightAt(idxPos);
+          this._lastActivePos = idxPos;
+          result = { mode: "match", pos: idxPos, text: expectedText, expectedPos: idxPos, expectedText, spokenText };
+        } else if (idxPos >= 0) {
+          // DRIFT: the index is bound to a DOM word, but it's the WRONG word.
+          // Resync to the DOM word whose text matches, nearest the sequential
+          // position; if the spoken word isn't in the DOM, show a gap.
+          const anchor = this._lastActivePos >= 0 ? this._lastActivePos + 1 : idxPos;
+          const q = this._findByText(normSpoken, anchor);
+          if (q === -1) {
+            this._highlightAt(-1);
+            result = { mode: "gap", pos: -1, text: "", expectedPos: idxPos, expectedText, spokenText, anchor };
+          } else {
+            this._highlightAt(q);
+            this._lastActivePos = q;
+            result = { mode: "resync", pos: q, text: this.wordList[q].text, expectedPos: idxPos, expectedText, spokenText, anchor, delta: q - idxPos };
+          }
+        } else {
+          // No index binding at all — an orphaned server word (expected on
+          // complex pages where selection & server tokenization differ). This
+          // is NOT drift; keep the prior behavior of a quiet gap (no resync).
+          this._highlightAt(-1);
+          result = { mode: "gap", pos: -1, text: "", expectedPos: -1, expectedText: "", spokenText };
+        }
+      }
+
+      this._lastGlobalIdx = globalIdx;
+      this._lastSpokenText = spokenText;
+      this._lastResult = result;
+      return result;
+    }
+
+    /** wordList index whose idxs bind `globalIdx`, or -1. */
+    _posForIdx(globalIdx) {
+      for (let i = 0; i < this.wordList.length; i++) {
+        const w = this.wordList[i];
+        if (w.idxs && w.idxs.includes(globalIdx)) return i;
+      }
+      return -1;
+    }
+
+    /** Nearest non-symbol wordList entry whose text matches, preferring a small
+     *  window around `anchor` (cheap in steady state), widening to a full scan
+     *  only when the window misses (a jump). */
+    _findByText(normSpoken, anchor) {
+      const W = 8;
+      let best = -1, bestDist = Infinity;
+      const consider = (lo, hi) => {
+        for (let i = Math.max(0, lo); i < Math.min(this.wordList.length, hi); i++) {
+          const w = this.wordList[i];
+          if (w.isSymbol) continue;
+          if (normWord(w.text) === normSpoken) {
+            const d = Math.abs(i - anchor);
+            if (d < bestDist) { best = i; bestDist = d; }
+          }
+        }
+      };
+      consider(anchor - W, anchor + W + 1);
+      if (best === -1) consider(0, this.wordList.length);
+      return best;
+    }
+
+    /** Apply the active highlight to wordList[pos] only (pos -1 clears). */
+    _highlightAt(pos) {
       if (this.mode === "css-highlight") {
         if (!this._cssActiveHL) return;
         this._cssActiveHL.clear();
-        for (const w of this.wordList) {
-          if (w.range && w.idxs && w.idxs.includes(globalIdx)) {
-            this._cssActiveHL.add(w.range);
-            return;
-          }
-        }
+        if (pos >= 0 && this.wordList[pos]?.range) this._cssActiveHL.add(this.wordList[pos].range);
         return;
       }
-      for (const w of this.wordList) {
+      for (let i = 0; i < this.wordList.length; i++) {
+        const w = this.wordList[i];
         if (!w.el) continue;
-        if (w.idxs && w.idxs.includes(globalIdx)) w.el.classList.add("ra-word--active");
+        if (i === pos) w.el.classList.add("ra-word--active");
         else w.el.classList.remove("ra-word--active");
       }
     }
@@ -425,6 +521,10 @@
       this.wordList = [];
       this._reconcileCursor = 0;
       this._serverWordCounter = 0;
+      this._lastActivePos = -1;
+      this._lastGlobalIdx = NaN;
+      this._lastSpokenText = undefined;
+      this._lastResult = null;
       this.mode = null;
     }
   }
@@ -447,6 +547,12 @@
     let node;
     while ((node = walker.nextNode())) out.push(node);
     return out;
+  }
+
+  /** Normalize a word for text comparison (lowercase alnum + apostrophe).
+   *  Symbols/punctuation-only tokens normalize to "" (unverifiable by text). */
+  function normWord(s) {
+    return (s || "").toLowerCase().replace(/[^a-z0-9']/g, "");
   }
 
   function cssHighlightSupported() {

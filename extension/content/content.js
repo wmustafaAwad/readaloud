@@ -235,8 +235,27 @@
     });
 
     let lastPlaybackPhase = null;
-    queue.onWordAdvance = (idx, alignment, mediaPos) => {
-      highlighter?.setActive(idx);
+    queue.onWordAdvance = (idx, alignment, mediaPos, spokenText) => {
+      const hl = highlighter?.setActive(idx, spokenText);
+      if (hl?.mode === "resync") {
+        // The audio's word index pointed at the wrong DOM word (index drift).
+        // Log the full picture for debugging and flag the transient status.
+        console.warn(
+          "[readaloud] highlight resync:",
+          JSON.stringify({
+            audioIdx: idx,
+            spoken: hl.spokenText,
+            expectedDomText: hl.expectedText,
+            expectedPos: hl.expectedPos,
+            correctedPos: hl.pos,
+            correctedText: hl.text,
+            delta: hl.delta,
+            anchor: hl.anchor,
+            mediaPos: Number(mediaPos?.toFixed?.(2) ?? mediaPos),
+          })
+        );
+        flagResyncing();
+      }
       player?.setCurrentTime(queue.currentTime());
       // Word counter and remaining-time math ignore punctuation tokens: the
       // alignment now includes symbols/periods that Kokoro speaks briefly
@@ -521,6 +540,15 @@
   function persistVolume(v) {
     clearTimeout(_persistVolumeTimer);
     _persistVolumeTimer = setTimeout(() => persistSetting("playback_volume", v), 250);
+  }
+
+  // Show a transient "resynching…" status whenever the highlighter has to
+  // correct an index drift, clearing shortly after the drift stops.
+  let _resyncTimer = null;
+  function flagResyncing() {
+    player?.setResyncing(true);
+    clearTimeout(_resyncTimer);
+    _resyncTimer = setTimeout(() => player?.setResyncing(false), 1200);
   }
 
   function cleanup() {
