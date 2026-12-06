@@ -1,11 +1,36 @@
-// Offscreen audio host. Runs the AudioQueue engine in the EXTENSION origin so a
-// page's CSP (media-src) cannot block our blob: WAV media. Commands arrive from
-// the service worker over a dedicated port (ordered, no broadcast); clock/phase
-// updates + acks go back over the same port. The SW relays to/from the owning
-// content tab.
+/**
+ * Offscreen audio host. Runs the AudioQueue engine in the EXTENSION origin so a
+ * page's CSP (media-src) cannot block our blob: WAV media. Commands arrive from
+ * the service worker over a dedicated port (ordered, no broadcast); clock/phase
+ * updates + acks go back over the same port. The SW relays to/from the owning
+ * content tab.
+ *
+ * How the parts fit: `connect` opens the port "ra-audio-offscreen" (and
+ * reconnects 200 ms after a disconnect); every incoming message goes to
+ * `handleCmd`, which creates a queue on "ra-audio:reset" (`newQueue`) and
+ * otherwise drives the current queue. While a queue exists, `startClock`
+ * makes `emitClock` post a "ra-audio:clock" message every 80 ms (about 12 Hz).
+ * All outgoing messages go through `post`, which tags them with the current
+ * session id.
+ *
+ * Module state: queue (the NS.AudioQueue or null), sessionId (string or
+ * null; commands with a different sessionId are ignored), port (or null),
+ * clockTimer (interval id or null).
+ *
+ * Incoming command types: ra-audio:reset, :enqueue, :play, :pause, :prev,
+ * :next, :seek, :setSpeed, :setVolume, :end-of-stream, :reopen-for-append,
+ * :stop, :get-mp3. Outgoing: ra-audio:clock, :autoplay-blocked, :error, :mp3.
+ * It also answers runtime message {type: "ra-offscreen:ping"} with {ok: true}.
+ */
 (function () {
   const NS = (window.__ReadAloud ||= {});
 
+  /**
+   * Encode bytes as a base64 string (in slices of 0x8000 bytes to avoid
+   * call-stack limits).
+   * @param {Uint8Array} u8 Bytes to encode; empty input gives "".
+   * @returns {string} Standard base64 text with padding.
+   */
   function bytesToBase64(u8) {
     // Chunked to avoid String.fromCharCode call-stack limits on large MP3s.
     let bin = "";
@@ -16,6 +41,14 @@
     return btoa(bin);
   }
 
+  /**
+   * Decode base64 text into 32-bit floats (native byte order of the platform).
+   * @param {string} [b64] Base64 text; a falsy value (undefined, "") gives an
+   *   empty array.
+   * @returns {Float32Array} bytes/4 samples; trailing bytes that do not fill a
+   *   whole float (length not a multiple of 4) are ignored.
+   * @throws {DOMException} If b64 is not valid base64 (thrown by atob).
+   */
   function decodeBase64Float32(b64) {
     const bin = atob(b64 || "");
     const bytes = new Uint8Array(bin.length);
@@ -28,15 +61,31 @@
   let port = null;
   let clockTimer = null;
 
+  /**
+   * Send a message to the service worker over the port.
+   * The message is {type, sessionId, ...extra}. Does nothing if there is no
+   * port; errors from posting are swallowed.
+   * @param {string} type Message type, e.g. "ra-audio:clock".
+   * @param {object} [extra] Additional fields merged into the message.
+   * @returns {void}
+   */
   function post(type, extra) {
     if (!port) return;
     try { port.postMessage({ type, sessionId, ...(extra || {}) }); } catch (_) {}
   }
 
-  // Active word (index + text) from the queue's alignment at a media position.
-  // Computed here (not via the queue's rAF tick, which throttles in a hidden
-  // document). The text lets the content side verify the highlighted DOM word
-  // actually matches the word being spoken, and resync if it drifted.
+  /**
+   * Find the word being spoken at a media position, from the queue's alignment.
+   * Computed here (not via the queue's rAF tick, which throttles in a hidden
+   * document). The text lets the content side verify the highlighted DOM word
+   * actually matches the word being spoken, and resync if it drifted.
+   * A word matches when mediaStart <= pos < mediaEnd (start inclusive, end
+   * exclusive); the first matching word in alignment order wins.
+   * @param {number} pos Media position in seconds.
+   * @returns {{idx:number, text:string}} The word's globalIdx and text ("" if
+   *   it has none); {idx: -1, text: ""} if there is no queue or no word
+   *   matches.
+   */
   function activeWordAt(pos) {
     if (!queue) return { idx: -1, text: "" };
     for (const w of queue.alignment) {
@@ -45,6 +94,14 @@
     return { idx: -1, text: "" };
   }
 
+  /**
+   * Post one "ra-audio:clock" message describing the playback state.
+   * Fields: mediaPos (seconds), rate (speed multiplier), phase (string),
+   * total (scheduled duration in seconds), activeIdx (global word index, -1 if
+   * none), activeText, bufferIdx (index of the current sentence buffer).
+   * No timestamp is included on purpose. Does nothing if there is no queue.
+   * @returns {void}
+   */
   function emitClock() {
     if (!queue) return;
     const pos = queue.currentTime();
@@ -63,21 +120,39 @@
     });
   }
 
+  /**
+   * Start posting clock messages every 80 ms. No effect if already running.
+   * @returns {void}
+   */
   function startClock() {
     if (clockTimer) return;
     // ~12 Hz anchor; the content side interpolates between these to 60fps.
     clockTimer = setInterval(emitClock, 80);
   }
+  /** Stop the clock interval; no effect if it is not running. @returns {void} */
   function stopClock() {
     if (clockTimer) { clearInterval(clockTimer); clockTimer = null; }
   }
 
+  /** Stop the clock and the current queue (errors from stop are ignored) and
+   *  drop the queue reference. The sessionId is left unchanged. @returns {void} */
   function teardownQueue() {
     stopClock();
     if (queue) { try { queue.stop(); } catch (_) {} }
     queue = null;
   }
 
+  /**
+   * Replace the current queue with a fresh NS.AudioQueue for a new session.
+   * Tears down any old queue, stores the session id, forwards the queue's
+   * autoplay-blocked event as "ra-audio:autoplay-blocked", and wraps
+   * enqueueSentence so that, once per queue, a 5000 ms watchdog is armed: if
+   * then some audio is scheduled (total duration > 0) but the playback
+   * position is still at most 0.001 s, it posts "ra-audio:error" with message
+   * "Audio could not be played on this page."
+   * @param {string} sid Session id for the new read.
+   * @returns {void}
+   */
   function newQueue(sid) {
     teardownQueue();
     sessionId = sid;
@@ -100,6 +175,30 @@
     queue.enqueueSentence = (...a) => { realEnqueue(...a); queue._armWatchdog(); };
   }
 
+  /**
+   * Execute one command received from the service worker.
+   * Falsy messages are ignored. "ra-audio:reset" always applies: it creates a
+   * new queue for msg.sessionId, applies msg.rate (speed) and msg.volume only
+   * if they are numbers, sets the queue to not-wanting-playback when
+   * msg.wantPlaying === false, starts the queue and clock, and posts a clock
+   * message. Every other command is ignored unless a queue exists and
+   * msg.sessionId equals the current session id. Then:
+   * - enqueue: decodes msg.audioB64 (base64 float32) and enqueues it with
+   *   msg.sampleRate (Hz), msg.words and msg.idx;
+   * - play / pause / prev / next / setSpeed(msg.rate) / end-of-stream: apply to
+   *   the queue and post a clock message; setVolume(msg.volume) and
+   *   reopen-for-append apply without a clock message;
+   * - seek: loads buffer msg.bufferIdx only if it is a number, then posts a
+   *   clock message;
+   * - stop: tears the queue down and clears the session id;
+   * - get-mp3: encodes all queued audio to MP3 and posts "ra-audio:mp3" with
+   *   mp3B64 (base64 string), or posts "ra-audio:error" with message
+   *   "Download failed: <reason>" if anything throws;
+   * - any other type: ignored.
+   * @param {object} msg Command with a string `type` (see list above) and
+   *   `sessionId`.
+   * @returns {void}
+   */
   function handleCmd(msg) {
     if (!msg) return;
     const t = msg.type;
@@ -157,6 +256,12 @@
     }
   }
 
+  /**
+   * Open the port "ra-audio-offscreen" to the service worker and route its
+   * messages to handleCmd. After a disconnect, clears the port and calls
+   * itself again after 200 ms (repeating indefinitely).
+   * @returns {void}
+   */
   function connect() {
     port = chrome.runtime.connect({ name: "ra-audio-offscreen" });
     port.onMessage.addListener(handleCmd);

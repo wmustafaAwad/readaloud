@@ -20,8 +20,22 @@ _SOCKET_NAME = b"Listeners"  # must match the plist Sockets key
 
 
 def _launchd_socket_fd(name: bytes = _SOCKET_NAME):
-    """Return the fd of the launchd-activated listening socket, or None if not
-    launched by launchd (run by hand)."""
+    """Look up the listening socket that launchd passed to this process.
+
+    Calls the macOS `launch_activate_socket` C function through ctypes.
+
+    Args:
+        name: Socket name as bytes; must equal the key under the LaunchAgent
+            plist's `Sockets` dictionary. Default b"Listeners".
+
+    Returns:
+        int | None: The file descriptor of the first socket launchd supplied
+        (only the first is used if there are several), or None when launchd
+        returned a non-zero status or zero sockets, or when any exception
+        occurs (for example the function is unavailable because the process
+        was not started by launchd or the platform is not macOS). Never
+        raises.
+    """
     try:
         lib = ctypes.CDLL(ctypes.util.find_library("System"), use_errno=True)
         lib.launch_activate_socket.restype = ctypes.c_int
@@ -44,6 +58,16 @@ def _launchd_socket_fd(name: bytes = _SOCKET_NAME):
 
 
 def main():
+    """Start uvicorn serving `server.app:app` on the right socket.
+
+    If `_launchd_socket_fd()` returns a descriptor, uvicorn serves on that
+    inherited socket; otherwise it binds host 127.0.0.1, port 8788. Log level
+    is "info" in both cases and a one-line status message is printed first.
+    Blocks until uvicorn exits.
+
+    Returns:
+        None.
+    """
     fd = _launchd_socket_fd()
     if fd is not None:
         print(f"[readaloud] socket-activated by launchd (fd={fd})", flush=True)

@@ -1,7 +1,15 @@
-// ReadAloud PDF viewer. Renders the PDF named by ?file=<url> with pdf.js,
-// producing a real, selectable text layer per page. The ReadAloud engine
-// (included as classic scripts in viewer.html) then treats the text layer like
-// any other page: select text → right-click → Read aloud → word highlighting.
+/**
+ * ReadAloud PDF viewer. Renders the PDF named by ?file=<url> with pdf.js,
+ * producing a real, selectable text layer per page. The ReadAloud engine
+ * (included as classic scripts in viewer.html) then treats the text layer like
+ * any other page: select text → right-click → Read aloud → word highlighting.
+ *
+ * Flow: `main` reads the "file" query parameter, sets the title and status
+ * text (element ids ra-pdf-title, ra-pdf-status), downloads the bytes with
+ * `loadPdfData`, opens them with pdf.js, and renders pages 1..N in order with
+ * `renderPage` at a fixed scale of 1.5 into the element ra-pdf-pages. When
+ * finished it sets the attribute data-ra-pdf-ready="1" on the document element.
+ */
 
 import * as pdfjsLib from "../vendor/pdfjs/pdf.min.mjs";
 
@@ -15,8 +23,18 @@ const pagesEl = document.getElementById("ra-pdf-pages");
 
 const SCALE = 1.5;
 
+/** Set the status line text. @param {string} s Text to show. @returns {void} */
 function setStatus(s) { statusEl.textContent = s; }
 
+/**
+ * Download a PDF file's bytes.
+ * http(s) works via host_permissions; file:// works only if the user enabled
+ * "Allow access to file URLs" for the extension.
+ * @param {string} fileUrl URL of the PDF.
+ * @returns {Promise<ArrayBuffer>} The file contents.
+ * @throws {Error} "HTTP <status>" for a non-2xx response; also rejects on
+ *   network failure.
+ */
 async function loadPdfData(fileUrl) {
   // Extension page fetch. http(s) works via host_permissions; file:// works
   // only if the user enabled "Allow access to file URLs" for the extension.
@@ -25,6 +43,17 @@ async function loadPdfData(fileUrl) {
   return await resp.arrayBuffer();
 }
 
+/**
+ * Render one PDF page and append it to the page container.
+ * Creates a div (class ra-pdf-page) sized to the page at scale 1.5 (CSS
+ * pixels, rounded down), holding a canvas drawn at device-pixel-ratio
+ * resolution (1 if unavailable) and a pdf.js text layer (class textLayer) on
+ * top. The div is added to the container before drawing starts.
+ * @param {object} pdf Loaded pdf.js document.
+ * @param {number} pageNum Page number, 1-based integer up to pdf.numPages.
+ * @returns {Promise<void>} Resolves after drawing and text-layer rendering.
+ * @throws Rejects if pdf.js cannot load or render the page (e.g. invalid number).
+ */
 async function renderPage(pdf, pageNum) {
   const page = await pdf.getPage(pageNum);
   const viewport = page.getViewport({ scale: SCALE });
@@ -62,6 +91,19 @@ async function renderPage(pdf, pageNum) {
   await textLayer.render();
 }
 
+/**
+ * Load and display the PDF named by the "file" query parameter.
+ * Status messages: "No PDF specified." if the parameter is missing or empty;
+ * "Loading…" while downloading; on download failure a local-file hint for
+ * URLs starting with "file:" or "Couldn't load the PDF (<reason>)." otherwise;
+ * "Not a valid PDF (<reason>)." if pdf.js rejects the data; then
+ * "Rendering N page(s)…", "Page n / N" after each page, and finally
+ * "N page(s) — select text to read". A page that fails to render is logged
+ * and skipped; the remaining pages are still rendered. The title is the last
+ * path segment of the URL without its query string, URI-decoded, or "PDF" if
+ * that is empty or cannot be decoded.
+ * @returns {Promise<void>} Never rejects for the cases above.
+ */
 async function main() {
   const params = new URLSearchParams(location.search);
   const fileUrl = params.get("file");

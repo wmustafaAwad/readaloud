@@ -1,4 +1,18 @@
-// Shadow-DOM media player UI.
+/**
+ * Shadow-DOM media player UI.
+ *
+ * Registers `window.__ReadAloud.Player` (skipped if present). The module has a
+ * constant HTML/CSS template (PLAYER_HTML), the `Player` class that mounts it
+ * inside a shadow root attached to a host element appended to the document
+ * element, and a private time formatter `fmtTime`. The player only displays
+ * state and reports user actions through callbacks given in the constructor
+ * options; it does not control audio itself.
+ *
+ * Bar controls (element ids): prev, play, next, restart, stop, download,
+ * speed (select with 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5), volBtn, vol (range
+ * 0 to 1, step 0.05). Readouts: time, words, server-phase, playback-phase,
+ * resync, error-msg.
+ */
 
 (function () {
   const NS = (window.__ReadAloud ||= {});
@@ -80,7 +94,36 @@ input[type="range"] { accent-color: #4dd0e1; }
 </div>
 `;
 
+  /**
+   * The player bar.
+   * State: opts (constructor options), host (the host div or null when not
+   * mounted), root (the shadow root or null), playing (boolean, true
+   * initially; drives the play/pause icon), currentS and totalS (seconds, 0
+   * initially), and four "last written" caches (_lastTimeText, _lastWords,
+   * _lastServerPhase, _lastPlaybackPhase, all null) used to skip repeated
+   * identical DOM writes.
+   */
   class Player {
+    /**
+     * @param {object} [opts] Options (default {}):
+     * @param {"up"|"below"} [opts.placement] "below" puts the bar at the bottom
+     *   of the viewport; any other value (or none) puts it at the top.
+     * @param {number} [opts.initialSpeed] If not null/undefined, the speed
+     *   dropdown is set to the option whose value is numerically closest (the
+     *   first option wins a tie).
+     * @param {number} [opts.initialVolume] If not null/undefined, the volume
+     *   slider value is set to it (the browser clamps it to 0..1).
+     * @param {(playing:boolean)=>void} [opts.onPlayPause] Called with the new
+     *   playing state after the default play-button handler toggles it.
+     * @param {()=>void} [opts.onStop] Stop clicked.
+     * @param {(rate:number)=>void} [opts.onSpeed] Speed changed (parseFloat of the option).
+     * @param {(volume:number)=>void} [opts.onVolume] Slider moved (parseFloat of its value).
+     * @param {()=>void} [opts.onPrev] Previous clicked.
+     * @param {()=>void} [opts.onNext] Next clicked.
+     * @param {()=>void} [opts.onRestart] Restart clicked.
+     * @param {()=>void} [opts.onDownload] Download clicked.
+     * Missing callbacks are simply not called.
+     */
     constructor(opts) {
       this.opts = opts || {};
       this.host = null;
@@ -97,6 +140,18 @@ input[type="range"] { accent-color: #4dd0e1; }
       this._lastPlaybackPhase = null;
     }
 
+    /**
+     * Build the bar and add it to the page.
+     * Creates the host div (id "ra-player-host"), attaches an open shadow root
+     * with the template, resets the write caches, appends the host to
+     * document.documentElement, applies placement, initial speed and volume
+     * (see constructor) and wires the buttons to the option callbacks. The
+     * play button toggles `playing`, updates its icon (pause icon while
+     * playing, play icon while paused) and calls onPlayPause(playing); its
+     * handler can be replaced with setPlayHandler. Calling mount twice adds a
+     * second host.
+     * @returns {void}
+     */
     mount() {
       this.host = document.createElement("div");
       this.host.id = "ra-player-host";
@@ -153,20 +208,29 @@ input[type="range"] { accent-color: #4dd0e1; }
       this.root.getElementById("download").addEventListener("click", () => this.opts.onDownload?.());
     }
 
+    /** Remove the host element from the page (if attached) and drop the host
+     *  and root references. Safe to call when not mounted. @returns {void} */
     unmount() {
       if (this.host?.parentNode) this.host.parentNode.removeChild(this.host);
       this.host = null;
       this.root = null;
     }
 
+    /** Set the elapsed time shown. @param {number} s Seconds (see fmtTime for
+     *  how odd values are shown). @returns {void} */
     setCurrentTime(s) {
       this.currentS = s;
       this._renderTime();
     }
+    /** Set the total time shown. @param {number} s Seconds (see fmtTime).
+     *  @returns {void} */
     setTotalEstimate(s) {
       this.totalS = s;
       this._renderTime();
     }
+    /** Write "<elapsed> / <total>" (fmtTime format) into the time readout;
+     *  nothing if not mounted or if the text is unchanged since the last
+     *  write. @returns {void} */
     _renderTime() {
       if (!this.root) return;
       const text = `${fmtTime(this.currentS)} / ${fmtTime(this.totalS)}`;
@@ -174,16 +238,27 @@ input[type="range"] { accent-color: #4dd0e1; }
       this._lastTimeText = text;
       this.root.getElementById("time").textContent = text;
     }
+    /** Show "<n> words" in the word readout (always the plural "words", also
+     *  for 1 or 0). Nothing if not mounted or n equals the last value written.
+     *  @param {number} n Word count. @returns {void} */
     setWordCount(n) {
       if (!this.root) return;
       if (n === this._lastWords) return; // skip redundant per-frame writes
       this._lastWords = n;
       this.root.getElementById("words").textContent = `${n} words`;
     }
-    /** Server-side phase: "loading_model" | "ready" | "generating" | "generation_done"
-     *  (or "ready_click_play" — special UX state used when Chrome's autoplay
-     *  policy blocked the initial play; surfaced as a server-phase hint so the
-     *  user knows what to do). */
+    /**
+     * Show the server-side phase text.
+     * Texts: "loading_model" -> "loading model…", "ready" -> "ready",
+     * "generating" -> "generating…", "generation_done" -> "generation done",
+     * "ready_click_play" -> "click ⏵ to start (autoplay blocked)"; any other
+     * string is shown unchanged. The "is-done" style is on only for
+     * "generation_done". Nothing happens if not mounted or the phase equals
+     * the last one set. ("ready_click_play" is the state used when Chrome's
+     * autoplay policy blocked the initial play.)
+     * @param {string} phase Phase name.
+     * @returns {void}
+     */
     setServerPhase(phase) {
       if (!this.root) return;
       if (phase === this._lastServerPhase) return; // skip redundant writes
@@ -200,7 +275,16 @@ input[type="range"] { accent-color: #4dd0e1; }
         phase;
     }
 
-    /** Playback phase: "idle" | "playing" | "buffering" | "playback_done". */
+    /**
+     * Show the playback phase text.
+     * Texts: "idle" -> "idle", "playing" -> "playing", "buffering" ->
+     * "buffering…", "playback_done" -> "playback done"; any other string is
+     * shown unchanged. The "is-buffering" style is on only for "buffering" and
+     * "is-done" only for "playback_done". Nothing happens if not mounted or
+     * the phase equals the last one set.
+     * @param {string} phase Phase name.
+     * @returns {void}
+     */
     setPlaybackPhase(phase) {
       if (!this.root) return;
       if (phase === this._lastPlaybackPhase) return; // skip redundant writes
@@ -217,14 +301,18 @@ input[type="range"] { accent-color: #4dd0e1; }
         phase;
     }
 
-    /** Show/hide the transient "resynching…" status (highlight index drift
-     *  being auto-corrected). */
+    /** Show or hide the transient "resynching…" status (highlight index drift
+     *  being auto-corrected). Nothing if not mounted.
+     *  @param {boolean} on true shows it, false hides it. @returns {void} */
     setResyncing(on) {
       if (!this.root) return;
       const el = this.root.getElementById("resync");
       if (el) el.hidden = !on;
     }
 
+    /** Show an error text in the bar. A falsy msg (empty string, null,
+     *  undefined) hides and clears it. Nothing if not mounted.
+     *  @param {string|null|undefined} msg Message text. @returns {void} */
     setError(msg) {
       if (!this.root) return;
       const e = this.root.getElementById("error-msg");
@@ -233,12 +321,17 @@ input[type="range"] { accent-color: #4dd0e1; }
       e.textContent = msg;
     }
 
-    /** Replace the default play-button handler (used to integrate AudioContext.resume). */
+    /** Replace the default play-button handler (used to integrate AudioContext.resume).
+     *  The new handler is called with no arguments on each click, and the
+     *  default toggle/icon/onPlayPause logic no longer runs.
+     *  @param {()=>void} fn New click handler. @returns {void} */
     setPlayHandler(fn) {
       this._playClick = fn;
     }
 
-    /** Toggle and return new state. Used by external play handlers. */
+    /** Toggle and return new state. Used by external play handlers.
+     *  Flips `playing` and updates the play icon (when mounted); does not call
+     *  onPlayPause. @returns {boolean} The new value of `playing`. */
     togglePlaying() {
       this.playing = !this.playing;
       if (this.root) {
@@ -247,7 +340,9 @@ input[type="range"] { accent-color: #4dd0e1; }
       return this.playing;
     }
 
-    /** Force player into paused visual state without firing onPlayPause. */
+    /** Force player into paused visual state without firing onPlayPause.
+     *  @param {boolean} paused true shows the play icon (paused), false the
+     *  pause icon (playing). @returns {void} */
     setPaused(paused) {
       this.playing = !paused;
       if (this.root) {
@@ -256,6 +351,15 @@ input[type="range"] { accent-color: #4dd0e1; }
     }
   }
 
+  /**
+   * Format a duration as a clock string.
+   * The value is floored to whole seconds; negative, NaN, undefined or null
+   * input counts as 0. Formats: under 60 s -> "0:ss"; 60 s up to under one
+   * hour -> "m:ss" (minutes not padded); one hour or more -> "h:mm:ss".
+   * Examples: 0 -> "0:00", 59.9 -> "0:59", 65 -> "1:05", 3600 -> "1:00:00".
+   * @param {number} s Duration in seconds.
+   * @returns {string}
+   */
   function fmtTime(s) {
     s = Math.max(0, Math.floor(s || 0));
     const h = Math.floor(s / 3600);

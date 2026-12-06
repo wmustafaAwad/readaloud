@@ -1,5 +1,21 @@
-// Word-level DOM highlighter. Wraps each word in the captured Range in
-// <span class="ra-word" data-w="N">. Exposes window.__ReadAloud.Highlighter.
+/**
+ * Word-level DOM highlighter. Turns the words of a captured Range into
+ * highlightable entries and lights up the one being spoken.
+ * Exposes window.__ReadAloud.Highlighter (skipped if already present).
+ *
+ * How it works: `wrapRange` / `appendRange` split the selected text into
+ * whitespace-separated tokens and record one `wordList` entry per token (with
+ * either a wrapping <span class="ra-word" data-w="N"> or an unmodified Range
+ * registered with the CSS Custom Highlight API). `reconcileWithServerWords`
+ * then binds each server-spoken word's global index (the same counter the
+ * audio queue uses) to a token, by text. `setActive` highlights the token for
+ * the index being spoken and re-synchronizes by text if the index points at
+ * the wrong word. `cleanup` undoes all DOM and registry changes.
+ *
+ * Module-level helpers: collectTextNodes, normWord, cssHighlightSupported,
+ * hexWithAlpha. Constants HL_ACTIVE ("ra-active-word") and HL_FULL
+ * ("ra-full-text") name the CSS highlight registry entries.
+ */
 
 (function () {
   const NS = (window.__ReadAloud ||= {});
@@ -15,7 +31,22 @@
   const HL_ACTIVE = "ra-active-word";
   const HL_FULL = "ra-full-text";
 
+  /**
+   * Highlights words of one selection (or several appended selections).
+   * State: mode ("span" | "css-highlight" | null before wrapping),
+   * wrappers (span elements, span mode only), wordList (array of token
+   * entries {el?: span, range?: Range, idxs: number[] of bound server word
+   * indexes, text: string (the token with every character other than ASCII
+   * letters, digits, underscore and apostrophe removed), isSymbol: boolean
+   * (true when the token has no Unicode letter or digit)}), fullHighlightStyle
+   * and wordHighlightStyle ({enabled, color, opacity} or null),
+   * _reconcileCursor (next wordList position to match, 0), _serverWordCounter
+   * (next server word index, 0), the CSS-highlight handles (_cssActiveHL,
+   * _cssFullHL, _cssStyleEl, _cssSheet), _lastActivePos (-1), and the memo of
+   * the last setActive call (_lastGlobalIdx, _lastSpokenText, _lastResult).
+   */
   class Highlighter {
+    /** Create an empty highlighter with no mode chosen yet. */
     constructor() {
       this.mode = null;          // "span" | "css-highlight" | null
       this.wrappers = [];        // span elements (span mode only)
@@ -42,12 +73,26 @@
       this._lastResult = null;
     }
 
+    /**
+     * Set the highlight styles and publish them as CSS variables.
+     * @param {{enabled:boolean, color:string, opacity:number}|null} full Style
+     *   for the whole selected text; color is "#rrggbb", opacity 0 to 1.
+     * @param {{enabled:boolean, color:string, opacity:number}|null} word Style
+     *   for the active word, same shape.
+     * @returns {void}
+     */
     setStyles(full, word) {
       this.fullHighlightStyle = full;
       this.wordHighlightStyle = word;
       this._applyStyleVars();
     }
 
+    /**
+     * Set --ra-word-bg and --ra-full-bg on the document element to
+     * "rgba(r, g, b, opacity)" for each style that is enabled. A style that is
+     * disabled or null leaves its variable untouched (it is not removed).
+     * @returns {void}
+     */
     _applyStyleVars() {
       const root = document.documentElement;
       if (this.wordHighlightStyle?.enabled) {
@@ -64,7 +109,13 @@
       }
     }
 
-    /** Wrap each word inside `range`. Prefers the CSS Custom Highlight API
+    /**
+     *  Make a wordList entry for every whitespace-separated token of `range`.
+     *  @param {Range} range Selected text range.
+     *  @returns {number} The total number of entries in wordList after the
+     *    call (it includes entries from earlier calls). 0 for an empty range.
+     *
+     *  Wrap each word inside `range`. Prefers the CSS Custom Highlight API
      *  EVERYWHERE: it never mutates the DOM, so the highlight survives
      *  virtual-DOM re-renders (X/Twitter and other React/SPA sites) and
      *  rich-text editors (Notion) alike. Falls back to wrapping each word in
@@ -77,7 +128,11 @@
       return this._wrapAsSpans(range);
     }
 
-    /** Append another selection's words to the existing wordList, continuing
+    /**
+     *  @param {Range} range The newly selected range.
+     *  @returns {number} How many entries this call added to wordList.
+     *
+     *  Append another selection's words to the existing wordList, continuing
      *  the globalIdx numbering. Used by "Append ReadAloud". Identical to a
      *  second wrapRange() call — the wrap methods seed globalIdx from the
      *  current wordList length, so numbering stays contiguous. Returns the
@@ -88,6 +143,17 @@
       return this.wordList.length - before;
     }
 
+    /**
+     * CSS-highlight strategy of wrapRange: sets mode "css-highlight", installs
+     * the highlight styles, and for each text node of the range (restricted to
+     * the range's start/end offsets in its boundary nodes) pushes one wordList
+     * entry per whitespace-separated token, holding a Range for that token
+     * (the DOM is not changed). Nodes where the end offset is not after the
+     * start offset are skipped. When the full-highlight style is enabled each
+     * token's range is also added to the "full text" highlight.
+     * @param {Range} range Selected range.
+     * @returns {number} Total wordList length after the call.
+     */
     _wrapAsCssHighlights(range) {
       this.mode = "css-highlight";
       this._installCssHighlightStyles();
@@ -128,6 +194,18 @@
       return this.wordList.length;
     }
 
+    /**
+     * Create (once) the two Highlight objects and register them under
+     * "ra-active-word" and "ra-full-text", and (once) install the stylesheet
+     * for them. Colors: the active-word background is the word style's
+     * color/opacity when enabled, else rgba(255, 241, 118, 0.8); the full-text
+     * background is the full style's color/opacity when enabled, else
+     * "transparent". The stylesheet is a constructable one added to
+     * document.adoptedStyleSheets when supported, otherwise a <style> element
+     * (data-readaloud="1") appended to document.head. Colors are fixed at the
+     * time of the first installation.
+     * @returns {void}
+     */
     _installCssHighlightStyles() {
       if (!this._cssActiveHL) {
         this._cssActiveHL = new Highlight();
@@ -176,6 +254,18 @@
       }
     }
 
+    /**
+     * Span strategy of wrapRange (used only when the CSS Custom Highlight API
+     * is missing): sets mode "span" and replaces each text node's selected
+     * part by text/whitespace pieces in which every non-whitespace token is a
+     * <span class="ra-word" data-w=""> (whitespace stays plain text). A
+     * selected part that is empty or only whitespace is skipped; a node with
+     * no parent is skipped. Each span is pushed to `wrappers` and gets a
+     * wordList entry. If the full-highlight style is enabled, all spans get
+     * the class "ra-word--full".
+     * @param {Range} range Selected range.
+     * @returns {number} Total wordList length after the call.
+     */
     _wrapAsSpans(range) {
       this.mode = "span";
       const textNodes = collectTextNodes(range);
@@ -231,7 +321,30 @@
       return this.wordList.length;
     }
 
-    /** Reconcile wordList against the words the server actually produced, in
+    /**
+     *  @param {Array<{text:string}>} serverWords Words of one sentence as sent
+     *    by the server, in spoken order (a missing/empty text counts as a
+     *    word with no letters or digits).
+     *  @returns {{dropped:number, matched:number, absorbed:number}} Counts for
+     *    this call: DOM alpha tokens removed, server words bound to an alpha
+     *    token by text, and server words bound to a symbol / previous token.
+     *
+     *  Rules per server word, in order (norm = lowercase, keep only a-z, 0-9
+     *  and apostrophe): (1) the server index counter increases by one (always,
+     *  even if the word finds no home); (2) if norm is non-empty, look for a
+     *  non-symbol token with equal norm among the 6 entries starting at the
+     *  cursor; on a hit, the non-symbol tokens before it (back to the cursor)
+     *  are removed from the DOM list (span mode: the span is replaced by plain
+     *  text; they count as dropped), the index is added to the hit and the
+     *  cursor moves to just after it; (3) otherwise the index is added to the
+     *  first symbol token among the 5 entries starting at the cursor (the
+     *  cursor does not move); (4) otherwise, if norm is empty and the cursor is
+     *  above 0, the index is added to the token just before the cursor; (5)
+     *  otherwise the word is left unbound (debug log only).
+     *  In span mode the data-w attribute of a bound span becomes its indexes
+     *  joined by ",".
+     *
+     *  Reconcile wordList against the words the server actually produced, in
      *  streaming order. Each server word is assigned a monotonically-increasing
      *  index (`_serverWordCounter`) that EXACTLY mirrors the audio queue's
      *  globalIdx counter (both advance once per server word, in the same order,
@@ -376,7 +489,29 @@
       return { dropped, matched, absorbed };
     }
 
-    /** Highlight the word for `globalIdx`, cross-checking it against the word
+    /**
+     *  @param {number} globalIdx Server word index being spoken; -1 (or any
+     *    index bound to no token) means none.
+     *  @param {string} [spokenText] Text of the word being spoken (compared
+     *    after normWord: lowercase, only a-z, 0-9, apostrophe). If it
+     *    normalizes to "" or is missing, the index mapping is trusted.
+     *  @returns {object} {mode, pos, text, expectedPos, ...}: pos is the
+     *    wordList position highlighted (-1 = nothing highlighted).
+     *    - "idx": no usable spoken text; pos = position bound to globalIdx
+     *      (or -1); the highlight is moved there (cleared if -1);
+     *    - "match": the bound token's text equals the spoken text;
+     *    - "resync": the bound token's text differs; highlights the non-symbol
+     *      token with the spoken text nearest the anchor (anchor = last
+     *      highlighted position + 1, or the bound position if none yet; first
+     *      searches positions anchor-8 to anchor+8, then the whole list; ties
+     *      go to the lower position); result also has anchor and delta
+     *      (found position minus bound position), expectedText, spokenText;
+     *    - "gap": the spoken word is not found, or no token is bound to
+     *      globalIdx; nothing is highlighted (pos -1).
+     *    A repeated call with the same globalIdx and spokenText returns the
+     *    previous result object without doing anything.
+     *
+     *  Highlight the word for `globalIdx`, cross-checking it against the word
      *  the audio is actually speaking (`spokenText`, from the host clock).
      *
      *  The index→DOM mapping (a word's `idxs`) can drift out of lockstep with
@@ -442,7 +577,9 @@
       return result;
     }
 
-    /** wordList index whose idxs bind `globalIdx`, or -1. */
+    /** First wordList position whose idxs contain `globalIdx`.
+     *  @param {number} globalIdx Server word index.
+     *  @returns {number} Position, or -1 if none binds it. */
     _posForIdx(globalIdx) {
       for (let i = 0; i < this.wordList.length; i++) {
         const w = this.wordList[i];
@@ -451,7 +588,14 @@
       return -1;
     }
 
-    /** Nearest non-symbol wordList entry whose text matches, preferring a small
+    /**
+     *  @param {string} normSpoken Already normalized word (see normWord).
+     *  @param {number} anchor wordList position to measure distance from.
+     *  @returns {number} Position of the closest non-symbol entry whose
+     *    normalized text equals normSpoken (distance |position - anchor|; the
+     *    lower position wins a tie), or -1 if there is none.
+     *
+     *  Nearest non-symbol wordList entry whose text matches, preferring a small
      *  window around `anchor` (cheap in steady state), widening to a full scan
      *  only when the window misses (a jump). */
     _findByText(normSpoken, anchor) {
@@ -472,7 +616,14 @@
       return best;
     }
 
-    /** Apply the active highlight to wordList[pos] only (pos -1 clears). */
+    /**
+     *  Apply the active highlight to wordList[pos] only (pos -1 clears).
+     *  In css-highlight mode the active highlight is emptied and gets the
+     *  entry's range (nothing happens if the highlight does not exist yet);
+     *  in span mode the class "ra-word--active" is added to that entry's span
+     *  and removed from all others. A pos with no entry highlights nothing.
+     *  @param {number} pos wordList position, or -1.
+     *  @returns {void} */
     _highlightAt(pos) {
       if (this.mode === "css-highlight") {
         if (!this._cssActiveHL) return;
@@ -488,6 +639,14 @@
       }
     }
 
+    /**
+     * Undo everything: replace spans by plain text, clear and unregister the
+     * CSS highlights, remove the injected stylesheet or <style> element, and
+     * reset wordList, counters, cursors, memo and mode (to null). Safe to call
+     * repeatedly or before any wrapping. The CSS variables set by setStyles
+     * are left in place.
+     * @returns {void}
+     */
     cleanup() {
       // Span mode: unwrap.
       for (const span of this.wrappers) {
@@ -529,7 +688,13 @@
     }
   }
 
-  /** Collect the text nodes a range intersects. Roots the TreeWalker at the
+  /**
+   * @param {Range} range Range to inspect.
+   * @returns {Text[]} The text nodes in document order that intersect the
+   *   range; if the range lies inside a single text node, just that node.
+   *   Offsets are not applied here.
+   *
+   * Collect the text nodes a range intersects. Roots the TreeWalker at the
    *  common ancestor's PARENT when that ancestor is itself a text node — a
    *  TreeWalker never yields its own root, so a range fully inside one text
    *  node (a plain paragraph with no child elements) would otherwise yield no
@@ -549,12 +714,20 @@
     return out;
   }
 
-  /** Normalize a word for text comparison (lowercase alnum + apostrophe).
+  /**
+   * @param {string|null|undefined} s Word.
+   * @returns {string} Lowercased with every character other than a-z, 0-9 and
+   *   apostrophe removed ("" for null/undefined; accented and non-Latin letters
+   *   are removed too). Example: "Don't!" -> "don't".
+   *
+   * Normalize a word for text comparison (lowercase alnum + apostrophe).
    *  Symbols/punctuation-only tokens normalize to "" (unverifiable by text). */
   function normWord(s) {
     return (s || "").toLowerCase().replace(/[^a-z0-9']/g, "");
   }
 
+  /** @returns {boolean} true if the browser provides the Highlight class and
+   *  CSS.highlights (CSS Custom Highlight API). */
   function cssHighlightSupported() {
     return (
       typeof Highlight === "function" &&
@@ -563,6 +736,16 @@
     );
   }
 
+  /**
+   * Convert a hex color and an opacity to a CSS rgba() string.
+   * Reads the red, green and blue pairs at fixed positions 1-2, 3-4 and 5-6,
+   * so the input must look like "#rrggbb"; shorthand ("#abc") or invalid
+   * text is not checked and gives NaN components.
+   * Example: hexWithAlpha("#fff176", 0.8) -> "rgba(255, 241, 118, 0.8)".
+   * @param {string} hex Color "#rrggbb".
+   * @param {number} opacity Alpha, 0 to 1, inserted as given.
+   * @returns {string} "rgba(r, g, b, opacity)".
+   */
   function hexWithAlpha(hex, opacity) {
     const r = parseInt(hex.slice(1, 3), 16);
     const g = parseInt(hex.slice(3, 5), 16);
